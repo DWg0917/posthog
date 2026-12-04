@@ -59,7 +59,6 @@ from posthog.tasks.tasks import (
     redis_heartbeat,
     redispatch_orphaned_queued_task_runs,
     refresh_activity_log_fields_cache,
-    send_org_usage_reports,
     start_poll_query_performance,
     stop_surveys_reached_target,
     sync_all_organization_available_product_features,
@@ -550,22 +549,6 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(day_of_week="mon,fri", hour="0", minute="0"),
         update_event_partitions.s(),  # check twice a week
     )
-
-    # Send all instance usage to the Billing service
-    sender.add_periodic_task(
-        crontab(hour="3", minute="45"),
-        send_org_usage_reports.s(),
-        name="send instance usage report",
-    )
-
-    # Send usage reports for specific orgs with delayed data ingestion
-    delayed_orgs = DELAYED_ORGS_EU if get_instance_region() == "EU" else DELAYED_ORGS_US
-    if delayed_orgs:
-        sender.add_periodic_task(
-            crontab(hour="10", minute="00"),
-            send_org_usage_reports.s(organization_ids=delayed_orgs),
-            name="send delayed org usage reports",
-        )
 
     # Send AI observability usage reports daily at 4:15 AM UTC
     sender.add_periodic_task(
