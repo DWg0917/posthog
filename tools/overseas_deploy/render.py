@@ -404,13 +404,17 @@ def application(topology: Topology, source: dict, component_tag: str, rust_conte
             for port in service.get("ports", []):
                 port["host_ip"] = topology.app_public_bind
             proxy_env = service["environment"]
-            if proxy_env.get("TEMPORAL_UI_DOMAIN") in ("", "disabled.invalid") and "CADDY_EXTRA_CONFIG" in proxy_env:
-                proxy_env["CADDY_EXTRA_CONFIG"] = re.sub(
-                    r"(?ms)^\{\$\$?TEMPORAL_UI_DOMAIN\} \{\n.*?^\}\n?",
-                    "",
-                    proxy_env["CADDY_EXTRA_CONFIG"],
-                    count=1,
-                )
+            if "CADDY_EXTRA_CONFIG" in proxy_env:
+                for prefix in ("TEMPORAL_UI", "KAFKA_UI"):
+                    domain = proxy_env.get(f"{prefix}_DOMAIN", "")
+                    password_hash = proxy_env.get(f"{prefix}_PASSWORD_HASH", "")
+                    if domain in ("", "disabled.invalid") or password_hash in ("", "invalid"):
+                        proxy_env["CADDY_EXTRA_CONFIG"] = re.sub(
+                            rf"(?ms)^\{{\$\$?{prefix}_DOMAIN\}} \{{\n.*?^\}}\n?",
+                            "",
+                            proxy_env["CADDY_EXTRA_CONFIG"],
+                            count=1,
+                        )
         dependencies = service.get("depends_on", {})
         for dependency in REMOVED:
             dependencies.pop(dependency, None)

@@ -65,6 +65,8 @@ class DeploymentRenderTest(unittest.TestCase):
                     "environment": {
                         "CADDYFILE": "path /batch; reverse_proxy capture:3000",
                         "TEMPORAL_UI_DOMAIN": "disabled.invalid",
+                        "KAFKA_UI_DOMAIN": "http://127.0.0.1:18081",
+                        "KAFKA_UI_PASSWORD_HASH": "invalid",
                         "CADDY_EXTRA_CONFIG": (
                             "{$$TEMPORAL_UI_DOMAIN} {\n    reverse_proxy temporal-ui:8080\n}\n"
                             "{$$KAFKA_UI_DOMAIN} {\n    reverse_proxy kafka_ui:8080\n}\n"
@@ -83,7 +85,7 @@ class DeploymentRenderTest(unittest.TestCase):
         proxy_env = services["proxy"]["environment"]
         self.assertIn("capture:3000", proxy_env["CADDYFILE"])
         self.assertNotIn("TEMPORAL_UI_DOMAIN", proxy_env["CADDY_EXTRA_CONFIG"])
-        self.assertIn("KAFKA_UI_DOMAIN", proxy_env["CADDY_EXTRA_CONFIG"])
+        self.assertNotIn("KAFKA_UI_DOMAIN", proxy_env["CADDY_EXTRA_CONFIG"])
         self.assertEqual(services["capture"]["depends_on"]["migrate"]["condition"], "service_completed_successfully")
         self.assertEqual(
             json.loads(services["migrate"]["environment"]["CLICKHOUSE_HOST_MAP"])["ch-s1-r1"],
@@ -102,6 +104,12 @@ class DeploymentRenderTest(unittest.TestCase):
         self.assertIn("--scope=postgres", migration_steps[0])
         self.assertIn("--scope=clickhouse", migration_steps[1])
         self.assertIn("--scope=async", migration_steps[2])
+
+        source["services"]["proxy"]["environment"].update(
+            KAFKA_UI_DOMAIN="kafka.example.com", KAFKA_UI_PASSWORD_HASH="$2a$configured-hash"
+        )
+        configured_proxy = render.application(self.topology, source, "fixture", self.output)["services"]["proxy"]
+        self.assertIn("KAFKA_UI_DOMAIN", configured_proxy["environment"]["CADDY_EXTRA_CONFIG"])
 
     def test_rust_build_context_includes_current_shared_protobuf_sources(self):
         source = self.output / "source"
