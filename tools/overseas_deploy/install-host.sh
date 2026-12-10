@@ -42,7 +42,7 @@ PY
 runtime="$state/runtime"
 compose=(docker compose)
 if [[ "$role" == clickhouse ]]; then
-    chown 101:101 tls/server.key
+    chown -R 101:101 docker/clickhouse posthog/idl posthog/user_scripts tls
     chmod 0600 tls/server.key
     chmod 0644 tls/ca.crt tls/server.crt
     python3 tools/overseas_deploy/render.py check-disks --prepare-disks --topology topology.json

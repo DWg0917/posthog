@@ -2,7 +2,9 @@ import os
 import re
 import copy
 import json
+import shutil
 import argparse
+import tempfile
 import ipaddress
 import subprocess
 from pathlib import Path
@@ -145,8 +147,22 @@ def service_stack(role: str, topology: Topology) -> dict:
     }
 
 
-def kafka(topology: Topology) -> dict:
+def kafka(topology: Topology, output: Path) -> dict:
     compose = service_stack("kafka", topology)
+    bootstrap = output / "redpanda-bootstrap.yaml"
+    write_file(
+        bootstrap,
+        json.dumps(
+            {
+                "auto_create_topics_enabled": True,
+                "default_topic_replications": 1,
+                "log_retention_ms": topology.kafka_retention_ms,
+            },
+            indent=2,
+        )
+        + "\n",
+        mode=0o644,
+    )
     compose["services"]["kafka"] = {
         "image": "docker.io/redpandadata/redpanda:v25.1.9",
         "restart": CONTINUOUS_RESTART,
@@ -161,13 +177,13 @@ def kafka(topology: Topology) -> dict:
             f"--smp={topology.kafka_cores}",
             f"--memory={topology.kafka_memory}",
             "--reserve-memory=0M",
-            "--set=redpanda.auto_create_topics_enabled=true",
-            "--set=redpanda.default_topic_replication=1",
-            f"--set=redpanda.log_retention_ms={topology.kafka_retention_ms}",
         ],
         "ports": [topology.port("kafka", port, port) for port in (9092, 8081)],
         "ulimits": {"nofile": {"soft": 65536, "hard": 65536}},
-        "volumes": [bind(topology.kafka_data, "/var/lib/redpanda/data", readonly=False)],
+        "volumes": [
+            bind(topology.kafka_data, "/var/lib/redpanda/data", readonly=False),
+            bind(bootstrap, "/etc/redpanda/.bootstrap.yaml"),
+        ],
         "healthcheck": {
             "test": ["CMD", "curl", "-fsS", "http://localhost:9644/v1/status/ready"],
             "interval": "10s",
@@ -211,6 +227,8 @@ def node_config(topology: Topology, name: str) -> ET.Element:
     ET.SubElement(config, "interserver_https_port").text = "9010"
     ET.SubElement(config, "interserver_http_host").text = name
     ssl = ET.SubElement(config, "openSSL")
+    tls_server = ET.SubElement(ssl, "server")
+    ET.SubElement(tls_server, "dhParamsFile", remove="remove")
     tls_client = ET.SubElement(ssl, "client")
     ET.SubElement(tls_client, "caConfig").text = "/etc/clickhouse-server/certs/ca.crt"
     ET.SubElement(tls_client, "verificationMode").text = "strict"
@@ -246,7 +264,14 @@ def clickhouse(topology: Topology, output: Path) -> dict:
             "ports": [topology.port("clickhouse", port, NATIVE_PORT)],
             "mem_limit": topology.clickhouse_memory,
             "healthcheck": {
-                "test": ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8123/ping"],
+                "test": [
+                    "CMD",
+                    "wget",
+                    "-q",
+                    "--spider",
+                    "--ca-certificate=/etc/clickhouse-server/certs/ca.crt",
+                    f"https://{name}:{HTTP_PORT}/ping",
+                ],
                 "interval": "10s",
                 "timeout": "5s",
                 "retries": 12,
@@ -267,7 +292,7 @@ def clickhouse(topology: Topology, output: Path) -> dict:
                 bind(output / "clickhouse-users.xml", "/etc/clickhouse-server/users.xml"),
                 bind(topology.certificates, "/etc/clickhouse-server/certs"),
                 bind(REPO / "posthog/idl", "/idl"),
-                bind(CONFIG / "docker-entrypoint-initdb.d", "/docker-entrypoint-initdb.d"),
+                bind(CONFIG / "docker-entrypoint-initdb.d" / "init-db.sh", "/docker-entrypoint-initdb.d/init-db.sh"),
                 bind(REPO / "posthog/user_scripts", "/var/lib/clickhouse/user_scripts"),
                 bind(
                     REPO / "posthog/user_scripts/latest_user_defined_function.xml",
@@ -306,7 +331,7 @@ def haproxy_config(topology: Topology) -> str:
     return "\n".join(config) + "\n"
 
 
-def application(topology: Topology, source: dict, component_tag: str) -> dict:
+def application(topology: Topology, source: dict, component_tag: str, rust_context: Path) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", component_tag) or component_tag in {"master", "latest"}:
         raise ValueError("Use a fixed component image tag")
     compose = copy.deepcopy(source)
@@ -344,7 +369,7 @@ def application(topology: Topology, source: dict, component_tag: str) -> dict:
         ),
         "feature-flags": (
             "posthog-overseas/feature-flags:",
-            {"context": str(REPO / "rust"), "args": {"BIN": "feature-flags"}},
+            {"context": str(rust_context), "args": {"BIN": "feature-flags"}},
         ),
     }
     builds = {}
@@ -362,6 +387,9 @@ def application(topology: Topology, source: dict, component_tag: str) -> dict:
             service["pull_policy"] = "never"
         elif name in app_builds:
             service.pop("build", None)
+        build = service.get("build")
+        if build and Path(build.get("context", REPO)).resolve() == REPO / "rust":
+            build["context"] = str(rust_context)
         if image.startswith("ghcr.io/posthog/posthog/") and image.endswith(":master"):
             component = image.removesuffix(":master").rsplit("/", 1)[1]
             service["image"] = f"posthog-overseas/{component}:{component_tag}"
@@ -435,7 +463,7 @@ def application(topology: Topology, source: dict, component_tag: str) -> dict:
 
     services["migrate-cyclotron"] = {
         "image": f"posthog-overseas/sqlx-migrate:{component_tag}",
-        "build": {"context": str(REPO / "rust"), "dockerfile": "Dockerfile.sqlx-migrate"},
+        "build": {"context": str(rust_context), "dockerfile": "Dockerfile.sqlx-migrate"},
         "pull_policy": "never",
         "command": ["cyclotron-node"],
         "environment": {
@@ -450,7 +478,18 @@ def application(topology: Topology, source: dict, component_tag: str) -> dict:
         if key in services["web"]
     }
     services["migrate"].update(
-        command=["./bin/migrate"],
+        # ClickHouse migrations read Django instance settings during a fresh deployment.
+        command=[
+            "bash",
+            "-ec",
+            "\n".join(
+                (
+                    "./bin/migrate --scope=postgres --scope=persons",
+                    "./bin/migrate --scope=clickhouse",
+                    "./bin/migrate --scope=async --scope=tasks-oauth --scope=temporal-schedules",
+                )
+            ),
+        ],
         restart="no",
         depends_on={
             "db": {"condition": "service_healthy"},
@@ -522,6 +561,24 @@ def load_hobby(env_file: Path) -> dict:
     return json.loads(subprocess.check_output(command, cwd=REPO, text=True))
 
 
+def stage_rust_context(source: Path, output: Path) -> Path:
+    rust = source / "rust"
+    context = output / ".posthog-rust-build-context"
+    excluded = {".env", ".git", ".github", "docker", "target", "proto"}
+
+    def ignore_root_paths(directory: str, names: list[str]) -> set[str]:
+        return excluded.intersection(names) if Path(directory) == rust else set()
+
+    with tempfile.TemporaryDirectory(dir=output) as directory:
+        staged = Path(directory) / "rust"
+        shutil.copytree(rust, staged, symlinks=True, ignore=ignore_root_paths)
+        shutil.copytree(source / "proto", staged / "proto", symlinks=True)
+        if context.exists():
+            shutil.rmtree(context)
+        staged.rename(context)
+    return context
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=("app", "kafka", "clickhouse", "check-disks", "prepare-kafka-disk"))
@@ -543,9 +600,10 @@ def main() -> None:
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True, mode=0o700)
     if args.role == "app":
-        compose = application(topology, load_hobby(args.env_file.resolve()), args.component_tag)
+        source = load_hobby(args.env_file.resolve())
+        compose = application(topology, source, args.component_tag, stage_rust_context(REPO, output))
     elif args.role == "kafka":
-        compose = kafka(topology)
+        compose = kafka(topology, output)
     else:
         compose = clickhouse(topology, output)
     write_file(output / f"{args.role}.json", json.dumps(compose, indent=2) + "\n")

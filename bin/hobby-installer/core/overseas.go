@@ -54,7 +54,8 @@ func OverseasImages() ([3]string, error) {
 }
 
 func overseasTag() (string, error) {
-	return RunCommand("git", "rev-parse", "--short=12", "HEAD")
+	tag, err := RunCommand("git", "rev-parse", "--short=12", "HEAD")
+	return strings.TrimSpace(tag), err
 }
 
 func OverseasConfigExists() bool {
@@ -147,8 +148,18 @@ func RunOverseasDeployment(config CustomDeployConfig, topologyFile string) error
 	if err := overseasCommand("docker", append(app, "pull", "--ignore-buildable")...); err != nil {
 		return err
 	}
-	if err := overseasCommand("docker", append(app, "build")...); err != nil {
+	activeServices, err := RunCommand("docker", append(app, "config", "--services")...)
+	if err != nil {
 		return err
+	}
+	buildTargets, err := overseasBuildTargets(filepath.Join(runtime, "app.json"), strings.Fields(activeServices))
+	if err != nil {
+		return err
+	}
+	if len(buildTargets) > 0 {
+		if err := overseasCommand("docker", append(append(app, "build"), buildTargets...)...); err != nil {
+			return err
+		}
 	}
 	if !GeoIPExists() {
 		image, err := readEnvField(envFile, "POSTHOG_APP_IMAGE")
@@ -159,7 +170,36 @@ func RunOverseasDeployment(config CustomDeployConfig, topologyFile string) error
 			return err
 		}
 	}
-	return overseasCommand("docker", append(app, "up", "-d")...)
+	return overseasCommand("docker", append(app, "up", "-d", "--no-build")...)
+}
+
+func overseasBuildTargets(path string, activeServices []string) ([]string, error) {
+	var compose struct {
+		Services map[string]struct {
+			Image string    `json:"image"`
+			Build *struct{} `json:"build"`
+		} `json:"services"`
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &compose); err != nil {
+		return nil, fmt.Errorf("read build services from rendered Compose file: %w", err)
+	}
+	images := make(map[string]bool)
+	var targets []string
+	for _, name := range activeServices {
+		service := compose.Services[name]
+		if service.Build == nil || images[service.Image] {
+			continue
+		}
+		if service.Image != "" {
+			images[service.Image] = true
+		}
+		targets = append(targets, name)
+	}
+	return targets, nil
 }
 
 func readOverseasInputs(topologyFile string) (string, overseasTopology, []overseasHost, error) {
@@ -304,6 +344,7 @@ func copyOverseasGeoIP(image string) error {
 	if err != nil {
 		return err
 	}
+	id = strings.TrimSpace(id)
 	defer func() { _, _ = RunCommand("docker", "rm", id) }()
 	return overseasCommand("docker", "cp", id+":/code/share/GeoLite2-City.mmdb", mmdbFile)
 }

@@ -6,6 +6,8 @@
 
 仅在应用机（主控机）克隆本分支并编译安装器。Kafka 与 ClickHouse 机只需让应用机能通过内网 SSH 访问，并提前挂载数据盘。默认挂载点为 Kafka 的 `/srv/redpanda` 和 ClickHouse 的 `/srv/ch-a`、`/srv/ch-b`。两台数据机可使用 root 或具备 sudo 权限的用户。应用机上提前装好 Python 3 和 OpenSSH。
 
+在应用机上直接下载安装 Go，运行 `go version` 确认版本为 1.25.5 或更高。可使用发行版的软件源或 [Go 官方安装包](https://go.dev/doc/install)。
+
 ```sh
 cd ~/posthog-installer-source/bin/hobby-installer
 go mod download
@@ -52,7 +54,7 @@ ZooKeeper 在三台机器各运行一个成员。每台机器有自己的 Compos
 | `clickhouse_disk_a`、`clickhouse_disk_b`、`kafka_data_dir` | 各自宿主机上的数据盘挂载路径 |
 | `clickhouse_memory_bytes`、`kafka_cores`、`kafka_memory`、`kafka_retention_ms` | 每个 ClickHouse 实例的容器内存上限，以及 Redpanda 的 CPU、内存和消息保留时间。样例值用于起步配置 |
 
-应用公网域名填在 `app.env` 的 `DOMAIN` 中。给 `clickhouse_query_host` 和 `ch-s1-r1.internal`、`ch-s1-r2.internal`、`ch-s2-r1.internal`、`ch-s2-r2.internal` 配置私有 DNS，均指向 ClickHouse 宿主机内网 IP。后缀以你的 `clickhouse_instance_domain` 为准。
+应用公网域名填在 `app.env` 的 `DOMAIN` 中。生成的 Compose 会把 `clickhouse_query_host` 和四个 ClickHouse 实例的私有域名写入应用容器的 `extra_hosts`，指向 ClickHouse 宿主机的内网 IP。域名后缀使用 `clickhouse_instance_domain`。
 
 ### 2. 挂载数据盘
 
@@ -135,7 +137,7 @@ docker compose -f overseas-runtime/app.json ps -a
 docker compose -f overseas-runtime/app.json logs kafka-init migrate-cyclotron migrate
 ```
 
-应用启动前会等待 Kafka topic 创建、Cyclotron 迁移和 PostHog 迁移完成。PostHog 迁移会先确认四个 ClickHouse 实例都可达。初始化任务正常完成后退出，应用容器继续运行。若要启动可选的 Hobby 服务，在 `docker compose` 命令中传入对应的 `--profile`。
+应用启动前会等待 Kafka topic 创建和 Cyclotron 迁移，再按 PostgreSQL、ClickHouse、异步迁移的顺序执行 PostHog 迁移。ClickHouse 迁移会先确认四个实例都可达。初始化任务正常完成后退出，应用容器继续运行。若要启动可选的 Hobby 服务，在 `docker compose` 命令中传入对应的 `--profile`。
 
 ## 三、验收
 

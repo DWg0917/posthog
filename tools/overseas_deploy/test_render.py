@@ -23,6 +23,8 @@ class DeploymentRenderTest(unittest.TestCase):
             self.assertEqual(services[name]["ports"], [f"10.20.0.12:{port}:9440"])
             data = next(volume for volume in services[name]["volumes"] if volume["target"] == "/var/lib/clickhouse")
             self.assertFalse(data["bind"]["create_host_path"])
+            self.assertIn(f"https://{name}:8443/ping", services[name]["healthcheck"]["test"])
+            self.assertNotIn("/docker-entrypoint-initdb.d", {volume["target"] for volume in services[name]["volumes"]})
         self.assertEqual(
             {services[name]["mem_limit"] for name in self.topology.native_ports},
             {8 * 1024**3},
@@ -37,6 +39,7 @@ class DeploymentRenderTest(unittest.TestCase):
                 self.assertEqual(len({path.parent for path in paths}), 2)
             self.assertEqual(len(conf.findall(".//remote_servers/posthog_single_shard/shard")), 1)
             self.assertEqual(conf.findtext("interserver_http_host"), name)
+            self.assertEqual(conf.find("openSSL/server/dhParamsFile").get("remove"), "remove")
 
     def test_app_reuses_local_capture_route_and_waits_for_remote_cluster_migrations(self):
         source = {
@@ -54,7 +57,10 @@ class DeploymentRenderTest(unittest.TestCase):
                     "image": "posthog-node:build",
                     "environment": {"CYCLOTRON_NODE_DATABASE_URL": "postgres://fixture@db/posthog"},
                 },
-                "capture": {"environment": {"CAPTURE_V1_SINK_MSK_KAFKA_HOSTS": "kafka:9092"}},
+                "capture": {
+                    "build": {"context": str(render.REPO / "rust"), "args": {"BIN": "capture"}},
+                    "environment": {"CAPTURE_V1_SINK_MSK_KAFKA_HOSTS": "kafka:9092"},
+                },
                 "proxy": {
                     "environment": {
                         "CADDYFILE": "path /batch; reverse_proxy capture:3000",
@@ -68,9 +74,11 @@ class DeploymentRenderTest(unittest.TestCase):
                 "kafka-init": {"command": ["-c", "rpk topic list --brokers kafka:9092"], "depends_on": {"kafka": {}}},
             }
         }
-        services = render.application(self.topology, source, "fixture")["services"]
+        services = render.application(self.topology, source, "fixture", self.output)["services"]
         self.assertTrue({"clickhouse", "kafka"}.isdisjoint(services))
         self.assertEqual(services["capture"]["environment"]["CAPTURE_V1_SINK_MSK_KAFKA_HOSTS"], "10.20.0.11:9092")
+        self.assertEqual(services["capture"]["build"]["context"], str(self.output))
+        self.assertEqual(services["migrate-cyclotron"]["build"]["context"], str(self.output))
         self.assertEqual(services["web"]["environment"]["CLICKHOUSE_APP_PASSWORD"], "deployment-password")
         proxy_env = services["proxy"]["environment"]
         self.assertIn("capture:3000", proxy_env["CADDYFILE"])
@@ -90,12 +98,41 @@ class DeploymentRenderTest(unittest.TestCase):
             services["migrate"]["depends_on"]["migrate-cyclotron"]["condition"],
             "service_completed_successfully",
         )
+        migration_steps = services["migrate"]["command"][-1].splitlines()
+        self.assertIn("--scope=postgres", migration_steps[0])
+        self.assertIn("--scope=clickhouse", migration_steps[1])
+        self.assertIn("--scope=async", migration_steps[2])
+
+    def test_rust_build_context_includes_current_shared_protobuf_sources(self):
+        source = self.output / "source"
+        (source / "rust").mkdir(parents=True)
+        (source / "proto").mkdir()
+        (source / "rust" / "Dockerfile").touch()
+        (source / "proto" / "old.proto").touch()
+        context = render.stage_rust_context(source, self.output)
+        self.assertTrue((context / "Dockerfile").is_file())
+        self.assertTrue((context / "proto" / "old.proto").is_file())
+
+        (source / "proto" / "old.proto").unlink()
+        (source / "proto" / "current.proto").touch()
+        render.stage_rust_context(source, self.output)
+        self.assertEqual([path.name for path in (context / "proto").iterdir()], ["current.proto"])
 
     def test_kafka_uses_the_vpc_address_for_listener_metadata(self):
-        service = render.kafka(self.topology)["services"]["kafka"]
+        service = render.kafka(self.topology, self.output)["services"]["kafka"]
         self.assertIn("10.20.0.11:9092:9092", service["ports"])
         self.assertIn("--advertise-kafka-addr=internal://10.20.0.11:9092", service["command"])
-        self.assertIn("--set=redpanda.log_retention_ms=21600000", service["command"])
+        self.assertFalse(any("log_retention_ms" in arg for arg in service["command"]))
+
+    def test_kafka_bootstraps_cluster_retention_from_the_topology(self):
+        self.topology.kafka_retention_ms = 3600000
+        service = render.kafka(self.topology, self.output)["services"]["kafka"]
+        config = next(volume for volume in service["volumes"] if volume["target"] == "/etc/redpanda/.bootstrap.yaml")
+        self.assertTrue(config["read_only"])
+        self.assertEqual(
+            json.loads(Path(config["source"]).read_text()),
+            {"auto_create_topics_enabled": True, "default_topic_replications": 1, "log_retention_ms": 3600000},
+        )
 
     def test_disk_check_rejects_writes_when_mount_is_missing(self):
         self.topology.disk_a = self.output
