@@ -2,11 +2,12 @@ import logging
 from functools import cache
 from typing import Optional
 
+from clickhouse_driver.errors import ServerException
 from infi.clickhouse_orm import migrations
 
 from posthog import settings
 from posthog.clickhouse.client.connection import DATA_NODE_ROLES, SINGLE_SHARD_DATA_NODE_ROLES, NodeRole
-from posthog.clickhouse.cluster import ClickhouseCluster, Query, get_cluster
+from posthog.clickhouse.cluster import ClickhouseCluster, Query, RetryPolicy, get_cluster
 from posthog.run_mode import run_mode
 from posthog.settings.data_stores import (
     CLICKHOUSE_CLUSTER,
@@ -15,16 +16,27 @@ from posthog.settings.data_stores import (
     CLICKHOUSE_SATELLITE_CLUSTERS,
 )
 
+CANNOT_ASSIGN_ALTER = 517
+
 logger = logging.getLogger("migrations")
 
 
 @cache
 def get_migrations_cluster() -> ClickhouseCluster:
+    retry_policy = None
+    if settings.CLICKHOUSE_HOST_MAP:
+        retry_policy = RetryPolicy(
+            max_attempts=8,
+            delay=2.0,
+            exceptions=lambda error: isinstance(error, ServerException) and error.code == CANNOT_ASSIGN_ALTER,
+        )
+
     return get_cluster(
         host=CLICKHOUSE_MIGRATIONS_HOST,
         cluster=CLICKHOUSE_MIGRATIONS_CLUSTER,
         data_cluster=CLICKHOUSE_CLUSTER,
         satellite_clusters=CLICKHOUSE_SATELLITE_CLUSTERS or None,
+        retry_policy=retry_policy,
     )
 
 
