@@ -92,11 +92,16 @@ func RunOverseasDeployment(config CustomDeployConfig, topologyFile string) error
 	}
 	envFile := filepath.Join(overseasDir, ".env")
 	if !OverseasConfigExists() {
-		caddyHash, err := hashCaddyPassword(config.CaddyPassword)
-		if err != nil {
-			return err
+		caddyHash, kafkaHash := "", ""
+		if config.TemporalDomain != "" {
+			if len(config.CaddyPassword) < 20 {
+				return fmt.Errorf("Temporal UI requires a password of at least 20 characters")
+			}
+			caddyHash, err = hashCaddyPassword(config.CaddyPassword)
+			if err != nil {
+				return err
+			}
 		}
-		kafkaHash := ""
 		if config.KafkaDomain != "" {
 			kafkaHash, err = hashCaddyPassword(config.KafkaPassword)
 			if err != nil {

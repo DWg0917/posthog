@@ -16,6 +16,7 @@ REMOVED = {"kafka", "clickhouse", "zookeeper"}
 SHARDS = (("ch-s1-r1", "ch-s1-r2"), ("ch-s2-r1", "ch-s2-r2"))
 SHARDED = {"posthog", "posthog_migrations", "posthog_writable", "posthog_primary_replica"}
 NATIVE_PORT = 9440
+KAFKA_SYSTEM_DISK_ROOT = Path("/var/lib/posthog-overseas")
 HTTP_PORT = 8443
 PROXY_NAMES = set(REMOVED) | {"ch-query"}
 INFRASTRUCTURE = {
@@ -68,6 +69,9 @@ class Topology:
             raise ValueError("ClickHouse disk mount points must be separate directories")
         self.certificates = absolute_path(config, "clickhouse_certificate_dir")
         self.kafka_data = absolute_path(config, "kafka_data_dir")
+        self.kafka_allow_system_disk = config.get("kafka_allow_system_disk", False)
+        if type(self.kafka_allow_system_disk) is not bool:
+            raise ValueError("kafka_allow_system_disk must be true or false")
         self.kafka_cores = positive_integer(config, "kafka_cores")
         self.kafka_memory = config["kafka_memory"]
         if not re.fullmatch(r"[1-9][0-9]*[MG]", self.kafka_memory):
@@ -368,9 +372,17 @@ def application(topology: Topology, source: dict, component_tag: str) -> dict:
             ":" not in image.rsplit("/", 1)[-1] or image.endswith((":master", ":latest"))
         ):
             raise ValueError(f"{name} requires a fixed image tag or digest in the Hobby env file")
-        if name == "proxy" and "ports" in service:
-            for port in service["ports"]:
+        if name == "proxy":
+            for port in service.get("ports", []):
                 port["host_ip"] = topology.app_public_bind
+            proxy_env = service["environment"]
+            if proxy_env.get("TEMPORAL_UI_DOMAIN") in ("", "disabled.invalid") and "CADDY_EXTRA_CONFIG" in proxy_env:
+                proxy_env["CADDY_EXTRA_CONFIG"] = re.sub(
+                    r"(?ms)^\{\$\$?TEMPORAL_UI_DOMAIN\} \{\n.*?^\}\n?",
+                    "",
+                    proxy_env["CADDY_EXTRA_CONFIG"],
+                    count=1,
+                )
         dependencies = service.get("depends_on", {})
         for dependency in REMOVED:
             dependencies.pop(dependency, None)
@@ -449,6 +461,20 @@ def application(topology: Topology, source: dict, component_tag: str) -> dict:
     return compose
 
 
+def prepare_kafka_disk(topology: Topology) -> Path:
+    disk = topology.kafka_data
+    if disk.resolve() != disk:
+        raise ValueError(f"Kafka data path must not use symlinks: {disk}")
+    if disk.is_mount() and disk.is_dir():
+        return disk
+    if not topology.kafka_allow_system_disk:
+        raise ValueError(f"Mount the Kafka data disk at {disk} before installing")
+    if KAFKA_SYSTEM_DISK_ROOT not in disk.parents:
+        raise ValueError(f"Kafka system disk testing requires a dedicated subdirectory of {KAFKA_SYSTEM_DISK_ROOT}")
+    disk.mkdir(parents=True, exist_ok=True, mode=0o750)
+    return disk
+
+
 def check_disks(topology: Topology, *, prepare: bool = False) -> None:
     for disk in (topology.disk_a, topology.disk_b):
         if not disk.is_mount():
@@ -498,7 +524,7 @@ def load_hobby(env_file: Path) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("role", choices=("app", "kafka", "clickhouse", "check-disks"))
+    parser.add_argument("role", choices=("app", "kafka", "clickhouse", "check-disks", "prepare-kafka-disk"))
     parser.add_argument("--topology", type=Path, required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--env-file", type=Path)
@@ -508,6 +534,9 @@ def main() -> None:
     topology = Topology(json.loads(args.topology.read_text()))
     if args.role == "check-disks":
         check_disks(topology, prepare=args.prepare_disks)
+        return
+    if args.role == "prepare-kafka-disk":
+        print(prepare_kafka_disk(topology))  # noqa: T201
         return
     if args.output is None or args.role == "app" and (args.env_file is None or args.component_tag is None):
         parser.error("--output is required. For app, also pass --env-file and --component-tag")

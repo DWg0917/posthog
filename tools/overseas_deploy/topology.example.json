@@ -10,6 +10,7 @@
   "clickhouse_certificate_dir": "/etc/posthog/clickhouse-tls",
   "clickhouse_memory_bytes": 8589934592,
   "kafka_data_dir": "/srv/redpanda",
+  "kafka_allow_system_disk": false,
   "kafka_cores": 4,
   "kafka_memory": "8G",
   "kafka_retention_ms": 21600000

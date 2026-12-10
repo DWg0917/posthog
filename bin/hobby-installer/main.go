@@ -78,7 +78,7 @@ func main() {
 
 	var err error
 	if cfg.overseas && cfg.custom {
-		err = tui.RunOverseas(cfg.topology)
+		err = tui.RunOverseas(cfg.topology, cfg.domain)
 	} else if cfg.overseas || cfg.topology != "" {
 		err = fmt.Errorf("use --custom --overseas for a three-host deployment")
 	} else if cfg.custom {

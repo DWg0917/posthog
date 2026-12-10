@@ -397,7 +397,7 @@ func findCustomRepoRoot() (string, error) {
 	}
 }
 
-func RunOverseas(topology string) error {
+func RunOverseas(topology, domain string) error {
 	if err := core.RequireRoot("deploy PostHog"); err != nil {
 		return err
 	}
@@ -421,15 +421,22 @@ func RunOverseas(topology string) error {
 		model.collectOnly = true
 		defaults := map[string]string{
 			"app_image": images[0], "node_image": images[1], "feature_flags_image": images[2],
-			"dockerhub_user": "", "ai_provider": "none", "ai_model": "",
+			"dockerhub_user": "", "ai_provider": "none", "ai_model": "", "temporal_domain": "",
+		}
+		if domain != "" {
+			defaults["domain"] = domain
 		}
 		for index := range model.fields {
 			field := &model.fields[index]
 			if value, ok := defaults[field.key]; ok {
 				field.value = value
 			}
-			if field.key == "dockerhub_user" || field.key == "dockerhub_token" {
+			switch field.key {
+			case "dockerhub_user", "dockerhub_token", "temporal_domain", "caddy_password":
 				field.optional = true
+			}
+			if field.key == "temporal_domain" {
+				field.help = "Leave blank to disable the public Temporal UI"
 			}
 			if field.key == "app_image" || field.key == "node_image" || field.key == "feature_flags_image" {
 				field.help = "Press Enter to build from this checkout, or enter a fixed image built from the same code"

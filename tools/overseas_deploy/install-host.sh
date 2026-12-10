@@ -47,17 +47,14 @@ if [[ "$role" == clickhouse ]]; then
     chmod 0644 tls/ca.crt tls/server.crt
     python3 tools/overseas_deploy/render.py check-disks --prepare-disks --topology topology.json
     compose+=(--env-file clickhouse.env)
+else
+    disk=$(python3 tools/overseas_deploy/render.py prepare-kafka-disk --topology topology.json)
 fi
 python3 tools/overseas_deploy/render.py "$role" --topology topology.json --output "$runtime"
 compose+=(-f "$runtime/$role.json")
 "${compose[@]}" config --quiet
 "${compose[@]}" pull
 if [[ "$role" == kafka ]]; then
-    disk=$(python3 -c 'import json; print(json.load(open("topology.json"))["kafka_data_dir"])')
-    if ! mountpoint -q -- "$disk"; then
-        echo "Mount the Kafka data disk at $disk before installing." >&2
-        exit 1
-    fi
     image=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["services"]["kafka"]["image"])' "$runtime/kafka.json")
     owner=$(docker run --rm --network none --entrypoint sh "$image" -c 'printf "%s:%s" "$(id -u)" "$(id -g)"')
     chown "$owner" "$disk"

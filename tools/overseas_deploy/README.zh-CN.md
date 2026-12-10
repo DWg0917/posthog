@@ -21,6 +21,10 @@ sudo "$HOME/posthog-hobby-installer-custom" --custom --overseas
 
 如果挂载点或资源参数不同，可先复制并修改 [拓扑样例](./topology.example.json)，再加 `--topology /absolute/path/topology.json`。应用机的私有部署状态在 `.posthog-overseas/`。部署中断后可重跑同一命令，已有应用凭据会复用。两台数据机的部署状态位于 `/opt/posthog-overseas/`。运行自动方式时无需手工复制配置，以下手动步骤可供排查使用。
 
+Kafka 只有系统盘时，可在功能验证用的拓扑 JSON 中设置 `"kafka_allow_system_disk": true`，并将 `kafka_data_dir` 设为 `/var/lib/posthog-overseas/redpanda`。安装器会创建这个专用目录。该选项只会放宽 Kafka 路径要求，ClickHouse 仍需两块独立挂载的数据盘。
+
+可用 `--domain posthog.example.com` 在向导里预填上报域名。Temporal UI 域名留空即可关闭其公网入口。
+
 ## 机器与网络
 
 | 机器 | 内网 IP 示例 | 服务 |
@@ -59,7 +63,7 @@ ZooKeeper 在三台机器各运行一个成员。每台机器有自己的 Compos
 | A 盘 | `/srv/ch-a` | `s1-r1`、`s2-r2` |
 | B 盘 | `/srv/ch-b` | `s1-r2`、`s2-r1` |
 
-每块盘都保存两个分片各一份数据。规划容量时，每块盘至少按全量数据一份计算，再预留合并、索引和恢复空间。Kafka 机也要挂载数据盘，并让 Redpanda 容器能写入 `kafka_data_dir`。
+每块盘都保存两个分片各一份数据。规划容量时，每块盘至少按全量数据一份计算，再预留合并、索引和恢复空间。Kafka 机默认也要挂载数据盘，并让 Redpanda 容器能写入 `kafka_data_dir`。仅做功能测试时可选择前面的显式系统盘模式。
 
 ### 3. 准备证书、环境文件和镜像
 

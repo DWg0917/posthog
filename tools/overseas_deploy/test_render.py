@@ -5,6 +5,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 import unittest
+from unittest.mock import patch
 
 from tools.overseas_deploy import render
 
@@ -54,7 +55,16 @@ class DeploymentRenderTest(unittest.TestCase):
                     "environment": {"CYCLOTRON_NODE_DATABASE_URL": "postgres://fixture@db/posthog"},
                 },
                 "capture": {"environment": {"CAPTURE_V1_SINK_MSK_KAFKA_HOSTS": "kafka:9092"}},
-                "proxy": {"environment": {"CADDYFILE": "path /batch; reverse_proxy capture:3000"}},
+                "proxy": {
+                    "environment": {
+                        "CADDYFILE": "path /batch; reverse_proxy capture:3000",
+                        "TEMPORAL_UI_DOMAIN": "disabled.invalid",
+                        "CADDY_EXTRA_CONFIG": (
+                            "{$$TEMPORAL_UI_DOMAIN} {\n    reverse_proxy temporal-ui:8080\n}\n"
+                            "{$$KAFKA_UI_DOMAIN} {\n    reverse_proxy kafka_ui:8080\n}\n"
+                        ),
+                    },
+                },
                 "kafka-init": {"command": ["-c", "rpk topic list --brokers kafka:9092"], "depends_on": {"kafka": {}}},
             }
         }
@@ -62,7 +72,10 @@ class DeploymentRenderTest(unittest.TestCase):
         self.assertTrue({"clickhouse", "kafka"}.isdisjoint(services))
         self.assertEqual(services["capture"]["environment"]["CAPTURE_V1_SINK_MSK_KAFKA_HOSTS"], "10.20.0.11:9092")
         self.assertEqual(services["web"]["environment"]["CLICKHOUSE_APP_PASSWORD"], "deployment-password")
-        self.assertIn("capture:3000", services["proxy"]["environment"]["CADDYFILE"])
+        proxy_env = services["proxy"]["environment"]
+        self.assertIn("capture:3000", proxy_env["CADDYFILE"])
+        self.assertNotIn("TEMPORAL_UI_DOMAIN", proxy_env["CADDY_EXTRA_CONFIG"])
+        self.assertIn("KAFKA_UI_DOMAIN", proxy_env["CADDY_EXTRA_CONFIG"])
         self.assertEqual(services["capture"]["depends_on"]["migrate"]["condition"], "service_completed_successfully")
         self.assertEqual(
             json.loads(services["migrate"]["environment"]["CLICKHOUSE_HOST_MAP"])["ch-s1-r1"],
@@ -88,3 +101,21 @@ class DeploymentRenderTest(unittest.TestCase):
         self.topology.disk_a = self.output
         with self.assertRaisesRegex(ValueError, "Mount the ClickHouse data disk"):
             render.check_disks(self.topology)
+
+    def test_kafka_disk_requires_a_mount_unless_test_system_disk_is_enabled(self):
+        root = self.output.resolve()
+        disk = root / "redpanda"
+        self.topology.kafka_data = disk
+        with self.assertRaisesRegex(ValueError, "Mount the Kafka data disk"):
+            render.prepare_kafka_disk(self.topology)
+        self.assertFalse(disk.exists())
+
+        with patch.object(render, "KAFKA_SYSTEM_DISK_ROOT", root):
+            self.topology.kafka_allow_system_disk = True
+            self.assertEqual(render.prepare_kafka_disk(self.topology), disk)
+            self.assertTrue(disk.is_dir())
+            self.assertEqual(render.prepare_kafka_disk(self.topology), disk)
+
+            self.topology.kafka_data = root
+            with self.assertRaisesRegex(ValueError, "dedicated subdirectory"):
+                render.prepare_kafka_disk(self.topology)
