@@ -81,6 +81,7 @@ describe('RecordingApi', () => {
             CLICKHOUSE_USER: 'default',
             CLICKHOUSE_PASSWORD: undefined,
             CLICKHOUSE_SECURE: false,
+            CLICKHOUSE_VERIFY: false,
         }
 
         mockKeyStore = {

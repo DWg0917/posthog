@@ -438,6 +438,24 @@ def test_alter_mutation_multiple_commands(cluster: ClickhouseCluster) -> None:
         )
 
 
+def test_replica_endpoints_remain_distinct_on_one_host(settings) -> None:
+    settings.DEBUG = False
+    settings.E2E_TESTING = False
+    settings.CLICKHOUSE_HOST_MAP = {
+        "ch-s1-r1": ("clickhouse.internal", 19441),
+        "ch-s1-r2": ("clickhouse.internal", 19442),
+    }
+    bootstrap = Mock()
+    bootstrap.execute.return_value = [
+        ("ch-s1-r1", 9440, 1, 1, "online", "data"),
+        ("ch-s1-r2", 9440, 1, 2, "online", "data"),
+    ]
+    cluster = ClickhouseCluster(bootstrap)
+    with patch("posthog.clickhouse.cluster._make_ch_pool") as make_pool:
+        cluster.map_hosts_by_role(lambda _: (), node_role=NodeRole.DATA).result()
+    assert {call.kwargs["port"] for call in make_pool.call_args_list} == {19441, 19442}
+
+
 def test_map_hosts_by_role() -> None:
     bootstrap_client_mock = Mock()
     bootstrap_client_mock.execute = Mock()

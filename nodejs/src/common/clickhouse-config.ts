@@ -18,6 +18,7 @@ export type ClickhouseConfig = {
     CLICKHOUSE_USER: string
     CLICKHOUSE_PASSWORD: string | undefined
     CLICKHOUSE_SECURE: boolean
+    CLICKHOUSE_VERIFY: boolean
 }
 
 export function getDefaultClickhouseConfig(): ClickhouseConfig {
@@ -30,5 +31,6 @@ export function getDefaultClickhouseConfig(): ClickhouseConfig {
         CLICKHOUSE_USER: 'default',
         CLICKHOUSE_PASSWORD: undefined,
         CLICKHOUSE_SECURE: false,
+        CLICKHOUSE_VERIFY: false,
     }
 }

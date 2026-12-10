@@ -238,3 +238,5 @@ corpora/
 .test_durations
 .test_durations.*
 .env.services.runtime
+
+/.posthog-overseas/

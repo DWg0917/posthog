@@ -122,9 +122,14 @@ export class RecordingApi {
             database: this.config.CLICKHOUSE_DATABASE,
             request_timeout: 30_000,
             max_open_connections: 10,
-            // Internal ClickHouse uses self-signed certs with a hostname mismatch
             ...(this.config.CLICKHOUSE_SECURE
-                ? { http_agent: new https.Agent({ rejectUnauthorized: false, keepAlive: true, maxSockets: 10 }) } // nosemgrep: problem-based-packs.insecure-transport.js-node.bypass-tls-verification.bypass-tls-verification
+                ? {
+                      http_agent: new https.Agent({
+                          rejectUnauthorized: this.config.CLICKHOUSE_VERIFY,
+                          keepAlive: true,
+                          maxSockets: 10,
+                      }),
+                  }
                 : {}),
         })
 

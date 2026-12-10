@@ -48,6 +48,8 @@ type customModel struct {
 	installing, complete  bool
 	err                   error
 	spinner               spinner.Model
+	collectOnly           bool
+	collected             *core.CustomDeployConfig
 }
 
 type customDoneMsg struct{ err error }
@@ -168,6 +170,10 @@ func (m customModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				config.TemporalWorkerProfiles = profiles
+				if m.collectOnly {
+					m.collected = &config
+					return m, tea.Quit
+				}
 				m.err = nil
 				m.selectingWorkerGroups = false
 				m.installing = true
@@ -258,7 +264,7 @@ func (m customModel) View() string {
 		secretWarning = ui.WarningStyle.Render("Input is hidden")
 	}
 	content := lipgloss.JoinVertical(lipgloss.Left,
-		ui.TitleStyle.Render("Custom PostHog single-server deployment"),
+		ui.TitleStyle.Render(m.deploymentTitle()),
 		ui.SubtitleStyle.Render(fmt.Sprintf("Step %d of %d", m.index+1, len(m.fields))),
 		"", lipgloss.NewStyle().Bold(true).Render(f.label), ui.MutedStyle.Render(f.help), "",
 		m.input.View(), secretWarning,
@@ -385,8 +391,67 @@ func findCustomRepoRoot() (string, error) {
 		}
 		parent := filepath.Dir(directory)
 		if parent == directory {
-			return "", fmt.Errorf("custom deployment requires the feat/custom-posthog repository checkout")
+			return "", fmt.Errorf("run the installer from the PostHog checkout")
 		}
 		directory = parent
 	}
+}
+
+func RunOverseas(topology string) error {
+	if err := core.RequireRoot("deploy PostHog"); err != nil {
+		return err
+	}
+	root, err := findCustomRepoRoot()
+	if err != nil {
+		return err
+	}
+	if err := os.Chdir(root); err != nil {
+		return err
+	}
+	var config core.CustomDeployConfig
+	if !core.OverseasConfigExists() {
+		model, err := newCustomModel()
+		if err != nil {
+			return err
+		}
+		images, err := core.OverseasImages()
+		if err != nil {
+			return err
+		}
+		model.collectOnly = true
+		defaults := map[string]string{
+			"app_image": images[0], "node_image": images[1], "feature_flags_image": images[2],
+			"dockerhub_user": "", "ai_provider": "none", "ai_model": "",
+		}
+		for index := range model.fields {
+			field := &model.fields[index]
+			if value, ok := defaults[field.key]; ok {
+				field.value = value
+			}
+			if field.key == "dockerhub_user" || field.key == "dockerhub_token" {
+				field.optional = true
+			}
+			if field.key == "app_image" || field.key == "node_image" || field.key == "feature_flags_image" {
+				field.help = "Press Enter to build from this checkout, or enter a fixed image built from the same code"
+			}
+		}
+		model.focusField()
+		result, err := tea.NewProgram(model, tea.WithAltScreen()).Run()
+		if err != nil {
+			return err
+		}
+		finished := result.(customModel)
+		if finished.collected == nil {
+			return nil
+		}
+		config = *finished.collected
+	}
+	return core.RunOverseasDeployment(config, topology)
+}
+
+func (m customModel) deploymentTitle() string {
+	if m.collectOnly {
+		return "PostHog three-host deployment over SSH"
+	}
+	return "Custom PostHog single-server deployment"
 }

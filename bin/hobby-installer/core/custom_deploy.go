@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -42,20 +43,10 @@ func GenerateDeploymentPassword() (string, error) {
 }
 
 func RunCustomDeployment(config CustomDeployConfig) error {
-	if err := RequireRoot("install Docker and deploy PostHog"); err != nil {
-		return err
-	}
 	logger := GetLogger()
 	logger.WriteString("Step 1/6: checking Docker and Compose\n")
-	if !IsDockerInstalled() {
-		if err := InstallDocker(); err != nil {
-			return err
-		}
-	}
-	if !IsDockerRunning() {
-		if err := StartDockerDaemon(); err != nil {
-			return err
-		}
+	if err := ensureCustomDocker(); err != nil {
+		return err
 	}
 	if _, err := exec.LookPath("docker-compose"); err != nil {
 		if _, composeErr := RunCommand("docker", "compose", "version"); composeErr != nil {
@@ -69,13 +60,8 @@ func RunCustomDeployment(config CustomDeployConfig) error {
 	if config.DockerHubUsername == "" || config.DockerHubToken == "" {
 		return fmt.Errorf("Docker Hub username and access token are required")
 	}
-	login := exec.Command("docker", "login", "--username", config.DockerHubUsername, "--password-stdin")
-	login.Stdin = strings.NewReader(config.DockerHubToken + "\n")
-	var loginOutput bytes.Buffer
-	login.Stdout = &loginOutput
-	login.Stderr = &loginOutput
-	if err := login.Run(); err != nil {
-		return fmt.Errorf("Docker Hub login failed: %s", strings.TrimSpace(loginOutput.String()))
+	if err := customDockerLogin(config); err != nil {
+		return err
 	}
 
 	logger.WriteString("Step 3/6: creating Caddy Basic Auth hash\n")
@@ -111,6 +97,36 @@ func RunCustomDeployment(config CustomDeployConfig) error {
 	if err := command.Run(); err != nil {
 		return fmt.Errorf("deployment failed: %w; see hobby-installer.log for details", err)
 	}
+	return nil
+}
+
+func ensureCustomDocker() error {
+	if err := RequireRoot("install Docker and deploy PostHog"); err != nil {
+		return err
+	}
+	if !IsDockerInstalled() {
+		if err := InstallDocker(); err != nil {
+			return err
+		}
+	}
+	if !IsDockerRunning() {
+		if err := StartDockerDaemon(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func customDockerLogin(config CustomDeployConfig) error {
+	login := exec.Command("docker", "login", "--username", config.DockerHubUsername, "--password-stdin")
+	login.Stdin = strings.NewReader(config.DockerHubToken + "\n")
+	var loginOutput bytes.Buffer
+	login.Stdout = &loginOutput
+	login.Stderr = &loginOutput
+	if err := login.Run(); err != nil {
+		return fmt.Errorf("Docker Hub login failed: %s", strings.TrimSpace(loginOutput.String()))
+	}
+
 	return nil
 }
 
@@ -195,7 +211,14 @@ func createDatabaseCertificates(domain string) error {
 }
 
 func writeCustomDeploymentFiles(config CustomDeployConfig, passwordHash, kafkaPasswordHash string) error {
-	if _, err := os.Stat(".env"); err == nil {
+	return writeCustomDeploymentFilesAt(config, passwordHash, kafkaPasswordHash, ".")
+}
+
+func writeCustomDeploymentFilesAt(config CustomDeployConfig, passwordHash, kafkaPasswordHash, directory string) error {
+	envPath := filepath.Join(directory, ".env")
+	servicePath := filepath.Join(directory, ".env.services.runtime")
+
+	if _, err := os.Stat(envPath); err == nil {
 		return fmt.Errorf(".env already exists; refusing to overwrite existing deployment configuration")
 	} else if !os.IsNotExist(err) {
 		return err
@@ -226,7 +249,7 @@ func writeCustomDeploymentFiles(config CustomDeployConfig, passwordHash, kafkaPa
 		"POSTHOG_FEATURE_FLAGS_IMAGE":      config.FeatureFlagsImage,
 		"REGISTRY_URL":                     "diweigao/my-posthog-single",
 		"BUILD_LOCAL_IMAGES":               "0",
-		"SERVICE_ENV_FILE":                 ".env.services.runtime",
+		"SERVICE_ENV_FILE":                 servicePath,
 		"POSTGRES_USER":                    config.PostgresUser,
 		"POSTGRES_PASSWORD":                config.PostgresPassword,
 		"CLICKHOUSE_DEFAULT_PASSWORD":      defaultPassword,
@@ -283,7 +306,7 @@ func writeCustomDeploymentFiles(config CustomDeployConfig, passwordHash, kafkaPa
 	for key, value := range values {
 		fmt.Fprintf(&env, "%s=%s\n", key, quoteComposeEnv(value))
 	}
-	if err := os.WriteFile(".env", []byte(env.String()), 0600); err != nil {
+	if err := os.WriteFile(envPath, []byte(env.String()), 0600); err != nil {
 		return fmt.Errorf("write .env: %w", err)
 	}
 
@@ -308,7 +331,7 @@ func writeCustomDeploymentFiles(config CustomDeployConfig, passwordHash, kafkaPa
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(".env.services.runtime", []byte(runtimeData), 0600); err != nil {
+	if err := os.WriteFile(servicePath, []byte(runtimeData), 0600); err != nil {
 		return fmt.Errorf("write runtime service credentials: %w", err)
 	}
 	return nil

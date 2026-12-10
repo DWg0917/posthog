@@ -1,0 +1,16 @@
+{
+  "app_ip": "10.20.0.10",
+  "app_public_bind_ip": "0.0.0.0",
+  "kafka_ip": "10.20.0.11",
+  "clickhouse_ip": "10.20.0.12",
+  "clickhouse_query_host": "ch-query.internal",
+  "clickhouse_instance_domain": "internal",
+  "clickhouse_disk_a": "/srv/ch-a",
+  "clickhouse_disk_b": "/srv/ch-b",
+  "clickhouse_certificate_dir": "/etc/posthog/clickhouse-tls",
+  "clickhouse_memory_bytes": 8589934592,
+  "kafka_data_dir": "/srv/redpanda",
+  "kafka_cores": 4,
+  "kafka_memory": "8G",
+  "kafka_retention_ms": 21600000
+}

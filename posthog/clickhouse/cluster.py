@@ -78,6 +78,11 @@ _MULTINODE_HOST_PORT_OVERRIDES: dict[str, tuple[str, int]] = {
 
 
 def _resolve_connection_target(host_name: str, port: int | None) -> tuple[str, int | None]:
+    if settings.CLICKHOUSE_HOST_MAP:
+        try:
+            return settings.CLICKHOUSE_HOST_MAP[host_name]
+        except KeyError as exc:
+            raise ValueError(f"No CLICKHOUSE_HOST_MAP endpoint configured for replica {host_name!r}") from exc
     if settings.MULTINODE_CLICKHOUSE:
         override = _MULTINODE_HOST_PORT_OVERRIDES.get(host_name)
         if override:

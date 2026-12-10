@@ -15,6 +15,10 @@ A TUI (Terminal User Interface) and CI-compatible installer for PostHog self-hos
 
 ## Usage
 
+### Three-host custom deployment
+
+Run `sudo ./hobby-installer --custom --overseas` from the app host's PostHog checkout. The installer deploys the Kafka and ClickHouse hosts over SSH, then starts PostHog on the app host. See the [Chinese deployment guide](../../tools/overseas_deploy/README.zh-CN.md) for disk mounts, network requirements, and the full workflow.
+
 ### Optional Kafka UI
 
 Kafka UI is disabled by default. In custom interactive deployment, enter a distinct Kafka UI domain, username, and password to enable it, or leave the domain blank to disable it. Point the domain's DNS A record to the server before deploying. The installer stores a bcrypt password hash and enables the `kafka-ui` profile; it does not store the plaintext password. Keep the password in a secure password manager.

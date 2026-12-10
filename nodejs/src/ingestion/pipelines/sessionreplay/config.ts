@@ -47,6 +47,7 @@ export type SessionRecordingApiConfig = {
     CLICKHOUSE_USER: string
     CLICKHOUSE_PASSWORD: string | undefined
     CLICKHOUSE_SECURE: boolean
+    CLICKHOUSE_VERIFY: boolean
 }
 
 export type SessionRecordingConfig = {

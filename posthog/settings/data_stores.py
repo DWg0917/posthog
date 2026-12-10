@@ -312,6 +312,32 @@ CLICKHOUSE_PASSWORD_FILE: str | None = os.getenv("CLICKHOUSE_PASSWORD_FILE", Non
 CLICKHOUSE_DATABASE: str = CLICKHOUSE_TEST_DB if TEST else os.getenv("CLICKHOUSE_DATABASE", "default")
 CLICKHOUSE_CLUSTER: str = os.getenv("CLICKHOUSE_CLUSTER", "posthog")
 CLICKHOUSE_MIGRATIONS_CLUSTER: str = os.getenv("CLICKHOUSE_MIGRATIONS_CLUSTER", "posthog_migrations")
+
+
+def _load_clickhouse_host_map(raw: str) -> dict[str, tuple[str, int]]:
+    mapping = json.loads(raw)
+    if not isinstance(mapping, dict):
+        raise ImproperlyConfigured("CLICKHOUSE_HOST_MAP must be an object keyed by discovered hostname")
+    result = {}
+    for name, endpoint in mapping.items():
+        if (
+            not name
+            or not isinstance(endpoint, list)
+            or len(endpoint) != 2
+            or not isinstance(endpoint[0], str)
+            or not endpoint[0]
+            or type(endpoint[1]) is not int
+            or not 1 <= endpoint[1] <= 65535
+        ):
+            raise ImproperlyConfigured("CLICKHOUSE_HOST_MAP entries must be [hostname, native port]")
+        result[name] = (endpoint[0], endpoint[1])
+    if len(set(result.values())) != len(result):
+        raise ImproperlyConfigured("CLICKHOUSE_HOST_MAP must map to distinct replica endpoints")
+    return result
+
+
+CLICKHOUSE_HOST_MAP = _load_clickhouse_host_map(os.getenv("CLICKHOUSE_HOST_MAP", "{}"))
+
 CLICKHOUSE_SATELLITE_CLUSTERS: list[str] = [
     s.strip() for s in os.getenv("CLICKHOUSE_SATELLITE_CLUSTERS", "ai_events,aux,ops,sessions").split(",") if s.strip()
 ]

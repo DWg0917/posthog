@@ -76,9 +76,6 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
         await this.jobQueues.hog_function.startAsProducer()
         await this.jobQueues.hog_flow.startAsProducer()
 
-        // Dedicated ClickHouse client for the paginator. Internal ClickHouse
-        // uses self-signed certs with a hostname mismatch, same as the
-        // session-replay recording-api client.
         const chScheme = this.config.CLICKHOUSE_SECURE ? 'https' : 'http'
         const chPort = this.config.CLICKHOUSE_SECURE ? 8443 : 8123
         this.clickhouseClient = createClickHouseClient({
@@ -90,7 +87,11 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
             max_open_connections: 10,
             ...(this.config.CLICKHOUSE_SECURE
                 ? {
-                      http_agent: new https.Agent({ rejectUnauthorized: false, keepAlive: true, maxSockets: 10 }), // nosemgrep: problem-based-packs.insecure-transport.js-node.bypass-tls-verification.bypass-tls-verification
+                      http_agent: new https.Agent({
+                          rejectUnauthorized: this.config.CLICKHOUSE_VERIFY,
+                          keepAlive: true,
+                          maxSockets: 10,
+                      }),
                   }
                 : {}),
         })

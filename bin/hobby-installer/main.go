@@ -11,24 +11,30 @@ import (
 )
 
 type config struct {
-	ciMode  bool
-	custom  bool
-	version string
-	domain  string
+	ciMode   bool
+	custom   bool
+	overseas bool
+	topology string
+	version  string
+	domain   string
 }
 
 func parseArgs() config {
 	ciFlag := flag.Bool("ci", false, "Run in non-interactive CI mode")
-	custom := flag.Bool("custom", false, "Run the interactive custom single-server deployment wizard")
+	custom := flag.Bool("custom", false, "Run the interactive custom deployment wizard")
+	overseas := flag.Bool("overseas", false, "With --custom, deploy to three hosts over SSH")
+	topology := flag.String("topology", "", "Optional topology JSON for --custom --overseas")
 	version := flag.String("version", "latest", "PostHog version to install")
 	domain := flag.String("domain", "", "Domain where PostHog will be accessible")
 	flag.Parse()
 
 	return config{
-		ciMode:  *ciFlag || isCIEnvironment(),
-		custom:  *custom,
-		version: *version,
-		domain:  *domain,
+		ciMode:   *ciFlag || isCIEnvironment(),
+		custom:   *custom,
+		overseas: *overseas,
+		topology: *topology,
+		version:  *version,
+		domain:   *domain,
 	}
 }
 
@@ -71,7 +77,11 @@ func main() {
 	cfg := parseArgs()
 
 	var err error
-	if cfg.custom {
+	if cfg.overseas && cfg.custom {
+		err = tui.RunOverseas(cfg.topology)
+	} else if cfg.overseas || cfg.topology != "" {
+		err = fmt.Errorf("use --custom --overseas for a three-host deployment")
+	} else if cfg.custom {
 		err = tui.RunCustom()
 	} else if cfg.ciMode {
 		err = runCI(cfg)

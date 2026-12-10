@@ -4,7 +4,7 @@ import datetime
 from textwrap import indent
 
 from django.conf import settings
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
 from cachetools import cached
 from infi.clickhouse_orm import Database
@@ -53,6 +53,16 @@ class Command(BaseCommand):
         self.migrate(CLICKHOUSE_HTTP_URL, options)
 
     def migrate(self, host, options):
+        if settings.CLICKHOUSE_HOST_MAP:
+            with default_client() as client:
+                reachable = client.execute(
+                    "SELECT hostName() FROM clusterAllReplicas(%(cluster)s, system.one)",
+                    {"cluster": CLICKHOUSE_MIGRATIONS_CLUSTER},
+                    settings={"skip_unavailable_shards": 0},
+                )
+            expected = set(settings.CLICKHOUSE_HOST_MAP)
+            if len(reachable) != len(expected) or {name for (name,) in reachable} != expected:
+                raise CommandError("The ClickHouse migration cluster does not contain the expected replicas")
         # Infi only creates the DB in one node, but not the rest. Create it before running migrations.
         self._create_database_if_not_exists(CLICKHOUSE_DATABASE, CLICKHOUSE_MIGRATIONS_CLUSTER)
         self._create_migration_tracking_tables_if_not_exist(CLICKHOUSE_DATABASE, CLICKHOUSE_MIGRATIONS_CLUSTER)
@@ -62,7 +72,7 @@ class Command(BaseCommand):
             username=CLICKHOUSE_USER,
             password=CLICKHOUSE_PASSWORD,
             cluster=CLICKHOUSE_MIGRATIONS_CLUSTER,
-            verify_ssl_cert=False,
+            verify_ssl_cert=(settings.CLICKHOUSE_CA or True) if settings.CLICKHOUSE_HOST_MAP else False,
             randomize_replica_paths=settings.TEST or settings.E2E_TESTING,
             # don't use the egress proxy, clickhouse is internal
             trust_env=False,
@@ -126,7 +136,7 @@ class Command(BaseCommand):
         # first migration runs, so the database has to exist on every node up
         # front — otherwise the CREATE TABLE fans out to satellites that have
         # no `posthog` database yet and fails with UNKNOWN_DATABASE.
-        if settings.TEST or settings.E2E_TESTING or settings.MULTINODE_CLICKHOUSE:
+        if settings.TEST or settings.E2E_TESTING or settings.MULTINODE_CLICKHOUSE or settings.CLICKHOUSE_HOST_MAP:
             with default_client() as client:
                 client.execute(
                     f"CREATE DATABASE IF NOT EXISTS {database} ON CLUSTER {cluster}",
@@ -146,8 +156,9 @@ class Command(BaseCommand):
         # the ZK path mirror `infi.clickhouse_orm.migrations.MigrationHistory`
         # / `MigrationHistoryReplicated`. If `infi` ever changes those, this
         # pre-create will silently diverge — keep the two in sync.
-        if not settings.MULTINODE_CLICKHOUSE:
+        if not (settings.MULTINODE_CLICKHOUSE or settings.CLICKHOUSE_HOST_MAP):
             return
+        tracking_cluster = settings.CLICKHOUSE_SINGLE_SHARD_CLUSTER if settings.CLICKHOUSE_HOST_MAP else cluster
         with default_client() as client:
             client.execute(
                 f"""
@@ -174,6 +185,6 @@ class Command(BaseCommand):
                     module_name String,
                     applied Date
                 )
-                ENGINE = Distributed({cluster}, {database}, infi_clickhouse_orm_migrations, rand())
+                ENGINE = Distributed({tracking_cluster}, {database}, infi_clickhouse_orm_migrations, rand())
                 """
             )
