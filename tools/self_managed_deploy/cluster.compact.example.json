@@ -1,0 +1,13 @@
+{
+  "layout": "compact",
+  "app_addresses": {"app-1": "10.20.0.21", "app-2": "10.20.0.22"},
+  "infrastructure_address": "10.20.0.11",
+  "kafka_address": "10.20.0.12",
+  "kafka_backend": "apache",
+  "kafka_brokers": 1,
+  "clickhouse_write_ack": "one",
+  "kafka_retention_ms": 86400000,
+  "clickhouse_addresses": ["10.20.0.13", "10.20.0.14"],
+  "client_cidrs": ["10.20.0.11/32", "10.20.0.21/32", "10.20.0.22/32"],
+  "storage_roots": {"kafka": "/mnt/kafka", "clickhouse": "/mnt/clickhouse", "infra": "/mnt/infra"}
+}

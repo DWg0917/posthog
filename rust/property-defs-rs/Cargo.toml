@@ -23,6 +23,7 @@ common-metrics = { path = "../common/metrics" }
 common-alloc = { path = "../common/alloc" }
 common-continuous-profiling = { path = "../common/continuous_profiling" }
 common-kafka = { path = "../common/kafka" }
+rdkafka = { workspace = true }
 ahash = { workspace = true }
 uuid = { workspace = true }
 rand = { workspace = true }
@@ -36,9 +37,6 @@ regex.workspace = true
 tokio-stream = { version = "0.1", features = ["net"] }
 metrics-util = { workspace = true }
 rstest = "0.28"
-# Drives common_kafka's MockCluster in tests/producer_loop.rs, so the producer loop can be
-# exercised end to end without a broker.
-rdkafka = { workspace = true }
 
 [lints]
 workspace = true

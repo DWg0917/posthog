@@ -290,6 +290,7 @@ export function EditSubscription({
         aiConsentApproved: Boolean(currentOrganization?.is_ai_data_processing_approved),
         isCloud: Boolean(preflight?.cloud),
         isDebug: Boolean(preflight?.is_debug),
+        selfManagedProvider: preflight?.self_managed_ai_provider,
         aiFlagEnabled: Boolean(aiSubscriptionsEnabled),
     })
     const subscriptionLoaded = !!subscription?.target_type

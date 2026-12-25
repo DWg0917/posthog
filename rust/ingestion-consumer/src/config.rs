@@ -344,14 +344,12 @@ pub struct Config {
     pub ingestion_worker_stream_idle_close_ms: u64,
 
     // ---- Worker discovery ----
-    /// How the worker pool is discovered: `static` (use WORKER_ADDRESSES — the
-    /// co-located sidecar default) or `endpointslice` (watch a Kubernetes
-    /// Service's EndpointSlices for a separately-deployed, autoscaled worker pool).
+    /// Static addresses, a Kubernetes EndpointSlice watch, or Docker DNS.
+    /// Dynamic modes use the service name and ignore WORKER_ADDRESSES.
     #[envconfig(from = "WORKER_DISCOVERY_MODE", default = "static")]
     pub worker_discovery_mode: DiscoveryMode,
 
-    /// EndpointSlice mode: Kubernetes Service name whose EndpointSlices list the
-    /// worker pods (label selector `kubernetes.io/service-name=<name>`).
+    /// Kubernetes Service name or Docker Compose service name.
     #[envconfig(from = "WORKER_SERVICE_NAME", default = "")]
     pub worker_service_name: String,
 
@@ -360,7 +358,7 @@ pub struct Config {
     #[envconfig(from = "POD_NAMESPACE", default = "default")]
     pub worker_namespace: String,
 
-    /// EndpointSlice mode: the worker pods' HTTP port (the ingestion-api port).
+    /// Dynamic discovery uses the HTTP port for readiness and worker identity.
     #[envconfig(from = "WORKER_PORT", default = "9001")]
     pub worker_port: u16,
 

@@ -9,6 +9,9 @@ import abc
 import dataclasses
 from typing import Any, Optional
 
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
+
 from posthog.dataclasses import frozen
 from posthog.egress.harmonic.transport import HarmonicEgressBudgetExhausted
 from posthog.egress.limiter.policies import Priority
@@ -17,7 +20,8 @@ from posthog.exceptions_capture import capture_exception
 from products.growth.backend.enrichment.fields import EnrichmentFields
 from products.growth.backend.enrichment.transform import transform_harmonic_company
 
-from ee.billing.salesforce_enrichment.harmonic_client import AsyncHarmonicClient
+if settings.EE_AVAILABLE:
+    from ee.billing.salesforce_enrichment.harmonic_client import AsyncHarmonicClient
 
 
 @frozen
@@ -85,6 +89,8 @@ class HarmonicEnrichmentProvider(EnrichmentProvider):
     name = "harmonic"
 
     def __init__(self, *, priority: Priority) -> None:
+        if not settings.EE_AVAILABLE:
+            raise ImproperlyConfigured("The Harmonic enrichment client is unavailable in this deployment.")
         self.priority = priority
 
     async def enrich_by_domain(self, domain: str) -> ProviderLookup:

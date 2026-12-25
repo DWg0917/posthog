@@ -63,7 +63,8 @@ from products.notifications.backend.facade.api import (
 )
 from products.notifications.backend.facade.enums import NotificationOnlyResourceType
 
-from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, list_limited_team_attributes
+if settings.EE_AVAILABLE:
+    from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, list_limited_team_attributes
 
 LOGGER = get_write_only_logger(__name__)
 EXTERNAL_LOGGER = get_logger("EXTERNAL")
@@ -612,6 +613,8 @@ async def check_is_over_limit(team_id: int) -> bool:
     If so, the batch export should not run.
     """
     team: Team = await Team.objects.aget(id=team_id)
+    if not settings.EE_AVAILABLE:
+        return False
 
     # The ROWS_EXPORTED resource stores a team attribute for each team that has
     # exceeded their quota and thus is limited. The term "attribute" refers to

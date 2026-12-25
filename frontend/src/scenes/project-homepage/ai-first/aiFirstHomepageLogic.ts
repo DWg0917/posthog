@@ -37,7 +37,7 @@ import {
 } from 'products/tasks/frontend/generated/api.schemas'
 
 import type { ConversationDetail, TeamPublicType, TeamType, UserType } from '../../../types'
-import { HOMEPAGE_IDLE_DRAFT_KEY, HOMEPAGE_TAB_ID } from './constants'
+import { HOMEPAGE_CHAT_PROPS, HOMEPAGE_IDLE_DRAFT_KEY } from './constants'
 import { ResumableChat, buildSuggestionItems, pickLastChat, topicSuggestionItems } from './homepageSuggestions'
 
 export type HomepageMode = 'idle' | 'search' | 'ai'
@@ -286,7 +286,7 @@ export const aiFirstHomepageLogic = kea<aiFirstHomepageLogicType>([
 
     connect(() => ({
         values: [
-            maxLogic({ panelId: HOMEPAGE_TAB_ID }),
+            maxLogic(HOMEPAGE_CHAT_PROPS),
             ['threadLogicKey', 'conversationId'],
             teamLogic,
             ['currentTeam', 'currentTeamId'],
@@ -312,7 +312,7 @@ export const aiFirstHomepageLogic = kea<aiFirstHomepageLogicType>([
             ['featureFlags'],
         ],
         actions: [
-            maxLogic({ panelId: HOMEPAGE_TAB_ID }),
+            maxLogic(HOMEPAGE_CHAT_PROPS),
             ['openConversation', 'startNewConversation', 'setQuestion'],
             sceneLogic,
             ['setHomepage'],
@@ -622,6 +622,9 @@ export const aiFirstHomepageLogic = kea<aiFirstHomepageLogicType>([
             }
         },
         returnToIdle: () => {
+            if (values.conversationId) {
+                actions.startNewConversation()
+            }
             cache.disposables.dispose('suggestionTyping')
             actions.setChatDraftForTab(HOMEPAGE_IDLE_DRAFT_KEY, '')
         },

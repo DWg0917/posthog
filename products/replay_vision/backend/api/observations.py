@@ -41,6 +41,7 @@ from posthog.models.user import User
 from posthog.permissions import is_scout_sandbox_request
 from posthog.rate_limit import ReplayVisionSearchBurstRateThrottle, ReplayVisionSearchSustainedRateThrottle
 from posthog.renderers import ServerSentEventRenderer
+from posthog.settings import EE_AVAILABLE
 
 from products.authorization.backend.facade.contracts import Subject
 from products.exports.backend.facade.api import get_export_asset_content_response
@@ -120,7 +121,10 @@ from products.signals.backend.facade.api import get_reports_for_signal_source_sl
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.profiles import get_task_profile
 
-from ee.hogai.utils.untrusted import as_untrusted_data
+if EE_AVAILABLE:
+    from ee.hogai.utils.untrusted import as_untrusted_data
+else:
+    from posthog.llm.local_context import as_untrusted_data
 
 logger = structlog.get_logger(__name__)
 

@@ -589,6 +589,48 @@ async fn test_property_definitions_rewrite_the_row_only_when_a_type_is_resolved(
 }
 
 #[sqlx::test(migrations = "./tests/test_migrations")]
+async fn test_event_definitions_without_database_default_preserve_rejections(db: PgPool) {
+    sqlx::query("ALTER TABLE posthog_eventdefinition ALTER COLUMN enforcement_mode DROP DEFAULT")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO posthog_eventdefinition (id, name, team_id, project_id, last_seen_at, created_at, enforcement_mode)
+         VALUES (gen_random_uuid(), 'restricted', 111, 111, now() - interval '1 day', now(), 'reject')",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let config = Config::init_with_defaults().unwrap();
+    let batch = vec![evt("new", Utc::now()), evt("restricted", Utc::now())];
+    process_batch(
+        &config,
+        setup_cache(&config),
+        &db,
+        None,
+        batch,
+        &test_lifecycle_handle(),
+    )
+    .await;
+
+    let rows = sqlx::query_as::<_, (String, String, bool)>(
+        "SELECT name, enforcement_mode, last_seen_at > now() - interval '1 hour'
+         FROM posthog_eventdefinition ORDER BY name",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("new".to_string(), "allow".to_string(), true),
+            ("restricted".to_string(), "reject".to_string(), true),
+        ]
+    );
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
 async fn test_event_definitions_dedupe_within_batch(db: PgPool) {
     // An event name repeated within one batch shares the ON CONFLICT key; before the dedup this raised
     // SQLSTATE 21000 and rolled back the whole batch, dropping the unrelated "$autocapture" def too.
@@ -749,7 +791,7 @@ async fn test_unparseable_fk_falls_back_to_retry_and_uncache(db: PgPool) {
         cache.insert(u.clone());
     }
 
-    process_batch(
+    let success = process_batch(
         &config,
         cache.clone(),
         &db,
@@ -758,6 +800,7 @@ async fn test_unparseable_fk_falls_back_to_retry_and_uncache(db: PgPool) {
         &test_lifecycle_handle(),
     )
     .await;
+    assert!(!success);
 
     let written: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM posthog_eventproperty")
         .fetch_one(&db)
@@ -774,4 +817,131 @@ async fn test_unparseable_fk_falls_back_to_retry_and_uncache(db: PgPool) {
             );
         }
     }
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn failed_chunk_replays_after_restart_before_committing_offsets(db: PgPool) {
+    use common_kafka::kafka_consumer::SingleTopicConsumer;
+    use property_defs_rs::{acknowledged::consume_and_commit, app_context::AppContext};
+    use rdkafka::{
+        consumer::{BaseConsumer, Consumer},
+        producer::FutureRecord,
+        ClientConfig, Offset, TopicPartitionList,
+    };
+    use sqlx::ConnectOptions;
+    use std::time::Duration;
+    use tokio::time::{sleep, timeout};
+
+    const TOPIC: &str = "definition-replay";
+    const GROUP: &str = "definition-replay-test";
+    let (cluster, producer) = common_kafka::test::create_mock_kafka().await;
+    cluster.create_topic(TOPIC, 2, 1).unwrap();
+    let mut config = Config::init_with_defaults().unwrap();
+    config.kafka.kafka_hosts = cluster.bootstrap_servers();
+    config.consumer.kafka_consumer_topic = TOPIC.into();
+    config.consumer.kafka_consumer_group = GROUP.into();
+    config.consumer.kafka_consumer_auto_commit = false;
+    config.consumer.kafka_consumer_offset_reset = "earliest".into();
+    config.producer_drain_interval_secs = 1;
+    config.database_url = db.connect_options().to_url_lossy().to_string();
+    config.write_batch_size = 1;
+
+    // Fail the event-property chunk while allowing both independent definition tables to succeed.
+    sqlx::query("CREATE TABLE allowed_pair (team_id INTEGER, project_id BIGINT, PRIMARY KEY (team_id, project_id))")
+        .execute(&db).await.unwrap();
+    sqlx::query("ALTER TABLE posthog_eventproperty ADD FOREIGN KEY (team_id, project_id) REFERENCES allowed_pair")
+        .execute(&db).await.unwrap();
+
+    let payload = json!({"team_id": 111,"project_id":111,"event":"order_received","properties":r#"{"warehouse":"north"}"#}).to_string();
+    for (partition, data) in [(0, payload.as_str()), (0, "invalid"), (1, payload.as_str())] {
+        producer
+            .send(
+                FutureRecord::to(TOPIC)
+                    .partition(partition)
+                    .key("key")
+                    .payload(data),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+    }
+    let observer: BaseConsumer = ClientConfig::new()
+        .set("bootstrap.servers", cluster.bootstrap_servers())
+        .set("group.id", GROUP)
+        .set("enable.auto.commit", "false")
+        .create()
+        .unwrap();
+    let offsets = || {
+        let mut parts = TopicPartitionList::new();
+        parts.add_partition(TOPIC, 0);
+        parts.add_partition(TOPIC, 1);
+        let result = observer
+            .committed_offsets(parts, Duration::from_secs(4))
+            .unwrap();
+        [0, 1].map(|p| result.find_partition(TOPIC, p).unwrap().offset())
+    };
+    let start = || async {
+        let client =
+            SingleTopicConsumer::new(config.kafka.clone(), config.consumer.clone()).unwrap();
+        let handle = test_lifecycle_handle();
+        let task = tokio::spawn(consume_and_commit(
+            config.clone(),
+            client,
+            Arc::new(Cache::new(100, 100, 100)),
+            Arc::new(AppContext::new(&config).await.unwrap()),
+            handle.clone(),
+        ));
+        (handle, task)
+    };
+    let counts = || async {
+        sqlx::query_as::<_, (i64, i64, i64)>(
+            "SELECT (SELECT count(*) FROM posthog_eventdefinition), (SELECT count(*) FROM posthog_propertydefinition), (SELECT count(*) FROM posthog_eventproperty)"
+        ).fetch_one(&db).await.unwrap()
+    };
+    let (handle, task) = start().await;
+    timeout(Duration::from_secs(22), async {
+        while counts().await != (1, 1, 0) {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("first two chunks should succeed");
+    sleep(Duration::from_millis(700)).await;
+    assert!(!task.is_finished());
+    assert_eq!(offsets(), [Offset::Invalid; 2]);
+    handle.shutdown_token().cancel();
+    timeout(Duration::from_secs(30), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(offsets(), [Offset::Invalid; 2]);
+
+    sqlx::query("INSERT INTO allowed_pair VALUES (111,111)")
+        .execute(&db)
+        .await
+        .unwrap();
+    let (handle, task) = start().await;
+    let mut previous = None;
+    timeout(Duration::from_secs(65), async {
+        loop {
+            let current = (offsets(), counts().await);
+            if previous != Some(current) {
+                eprintln!("recorded offsets and definition rows after restart: {current:?}");
+                previous = Some(current);
+            }
+            assert!(!task.is_finished(), "replacement consumer exited");
+            if current.0 == [Offset::Offset(2), Offset::Offset(1)] {
+                break;
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .expect("new owner should commit both partitions, including the malformed record");
+    assert_eq!(counts().await, (1, 1, 1));
+    handle.shutdown_token().cancel();
+    timeout(Duration::from_secs(30), task)
+        .await
+        .unwrap()
+        .unwrap();
 }

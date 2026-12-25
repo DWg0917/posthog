@@ -1,6 +1,7 @@
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 
 import { Billing } from './Billing'
+import { BillingScene } from './BillingScene'
 
 export type BillingPopupProps = {
     title?: string
@@ -14,7 +15,11 @@ export function openBillingPopupModal({
     LemonDialog.open({
         title: title,
         description: description,
-        content: <Billing />,
+        content: (
+            <BillingScene>
+                <Billing />
+            </BillingScene>
+        ),
         width: 800,
         primaryButton: {
             children: 'Maybe later...',

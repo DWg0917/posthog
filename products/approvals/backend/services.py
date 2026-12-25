@@ -12,6 +12,7 @@ from posthog.event_usage import report_user_action
 from posthog.models import User
 from posthog.scopes.catalog import API_SCOPE_OBJECTS, APIScopeObject
 
+from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.access_control.backend.facade.user_access_control import UserAccessControl, model_to_resource
 from products.approvals.backend.actions.registry import get_action
 from products.approvals.backend.exceptions import (
@@ -90,6 +91,14 @@ def requester_still_has_access(change_request: ChangeRequest, context: dict[str,
     # Both axes have to hold, the way they do for a direct write. A resource-wide control set to
     # "none" denies the write even while the object-level level still reads as manager, so
     # checking only the object would let the apply through where the API returns 403.
+    if isinstance(instance, ObjectAccessRef):
+        return (
+            instance.team_id == change_request.team_id
+            and instance.resource == change_request.resource_type
+            and instance.id == str(change_request.resource_id)
+            and access.check_access_level_for_ref(instance, "editor")
+            and access.check_access_level_for_resource(instance.resource, "editor")
+        )
     object_resource = model_to_resource(instance)
     return access.check_access_level_for_object(instance, "editor") and (
         object_resource is None or access.check_access_level_for_resource(object_resource, "editor")

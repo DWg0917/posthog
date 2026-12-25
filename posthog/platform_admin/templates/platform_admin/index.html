@@ -1,0 +1,56 @@
+{% extends "platform_admin/base.html" %}
+{% load platform_ui %}
+{% block subtitle %}
+    {% if section == "overview" %}<p class="subtle">{{ month }} · UTC 月度统计</p>
+    {% elif section == "subscriptions" %}<p class="subtle">企业套餐和有效期（UTC） · <a href="{% if user.current_team_id %}/project/{{ user.current_team_id }}{% endif %}/subscriptions">查看当前项目的报表订阅 ↗</a></p>
+    {% elif section == "billing" %}<p class="subtle">人民币估算 · 每个 UTC 月采用一个单价，不收款或开票</p>
+    {% elif section == "ai" %}<p class="subtle">按企业统计本月发起的模型调用，含报告生成及失败的调用。</p>
+    {% elif section == "usage" %}<p class="subtle">事件按最近一次统计展示。企业详情可查看各项目用量及更新时间。</p>
+    {% endif %}
+{% endblock %}
+{% block actions %}
+    {% if can_manage %}
+        {% if section == "organizations" or section == "overview" %}<a class="button primary" href="{% url 'platform_admin:new' 'create' %}">＋ 创建企业</a>
+        {% elif section == "plans" %}<a class="button primary" href="{% url 'platform_admin:new' 'plan' %}">＋ 创建套餐</a>
+        {% elif section == "system" %}<a class="button" href="{% url 'platform_admin:new' 'alerts' %}">调整告警</a>{% endif %}
+    {% endif %}
+{% endblock %}
+{% block content %}
+    {% if section == "overview" %}
+        <section class="metrics" aria-label="平台指标">
+            <div><span>企业</span><strong>{{ organizations|quantity }}</strong><a href="{% url 'platform_admin:section' 'subscriptions' %}?status=active">{{ subscriptions }} 个有效订阅</a></div>
+            <div><span>项目</span><strong>{{ projects|quantity }}</strong><span>{{ users|quantity }} 个启用账号</span></div>
+            <div><span>月度事件量</span><strong>{{ usage_totals.total_events|quantity }}</strong><a href="{% url 'platform_admin:section' 'usage' %}">已统计 {{ usage_totals.measured }} / {{ organizations }} 家</a></div>
+            <div><span>AI 调用</span><strong>{{ usage_totals.ai_calls|quantity }}</strong><a href="{% url 'platform_admin:section' 'ai' %}">查看调用额度 →</a></div>
+        </section>
+        {% if expiring %}<div class="notice warn"><a href="{% url 'platform_admin:section' 'subscriptions' %}?status=expiring">{{ expiring }} 个订阅将在 {{ limits.expiry_days }} 天内到期，查看企业 →</a></div>{% endif %}
+        <section><div class="bar"><h2>企业概况</h2><a href="{% url 'platform_admin:section' 'organizations' %}">全部企业 →</a></div>
+        {% include "platform_admin/list.html" %}</section>
+        <section><div class="bar"><h2>最近操作</h2><a href="{% url 'platform_admin:section' 'audit' %}">全部记录 →</a></div>
+        {% include "platform_admin/history.html" with records=recent %}</section>
+    {% elif section == "system" %}
+        <section><h2>服务连接</h2><div class="panel">
+        {% for name,ok in checks %}<div class="line"><strong>{{ name }}</strong>{% if ok %}<span class="badge good">正常</span>{% else %}<span class="badge bad">检查失败</span>{% endif %}</div>{% endfor %}
+        </div></section>
+        <div class="split">
+            <section><h2>部署配置</h2><div class="panel">
+                <div class="line">邮件 <strong>{{ email|yesno:"已配置,未配置" }}</strong></div>
+                <div class="line">对象存储 <strong>{{ storage|yesno:"已启用,未启用" }}</strong></div>
+                <div class="line">AI 网关 <strong>{{ gateway|yesno:"已配置,未配置" }}</strong></div>
+                {% for model in models %}<div class="line">{{ model }}</div>{% endfor %}
+            </div><p class="subtle">密钥、邮件和存储连接由部署配置提供。这里不显示凭据或发送测试消息。</p></section>
+            <section><h2>站内告警</h2><div class="panel"><div class="line">用量预警 <strong>{{ limits.usage_percent }}%</strong></div><div class="line">到期提醒 <strong>提前 {{ limits.expiry_days }} 天</strong></div></div>
+            <p class="subtle">事件预警不影响采集。达到 AI 上限后暂停新调用。</p></section>
+        </div>
+    {% else %}
+        {% include "platform_admin/filter.html" %}
+        {% if section == "audit" %}{% include "platform_admin/history.html" with records=page %}
+        {% elif section == "plans" %}{% include "platform_admin/plans.html" %}
+        {% else %}{% include "platform_admin/list.html" %}{% endif %}
+        {% if page.has_other_pages %}<div class="pager">
+            {% if page.has_previous %}<a class="button" href="?{{ querystring }}&amp;page={{ page.previous_page_number }}">上一页</a>{% endif %}
+            <span>第 {{ page.number }} / {{ page.paginator.num_pages }} 页</span>
+            {% if page.has_next %}<a class="button" href="?{{ querystring }}&amp;page={{ page.next_page_number }}">下一页</a>{% endif %}
+        </div>{% endif %}
+    {% endif %}
+{% endblock %}

@@ -165,6 +165,38 @@ class TestLLMGatewayQuotaReconcileScheduling(SimpleTestCase):
 class TestHobbySchedule(SimpleTestCase):
     @parameterized.expand(
         [
+            ("hobby", None, False, True, 0),
+            ("stream_only", None, True, False, 0),
+            ("serving", None, True, True, 1),
+            ("cloud", "US", False, False, 1),
+        ]
+    )
+    def test_cohort_backfill_schedules(
+        self, _name: str, deployment: str | None, local: bool, enabled: bool, expected: int
+    ) -> None:
+        sender = MagicMock()
+        with self.settings(
+            CLOUD_DEPLOYMENT=deployment,
+            DEBUG=False,
+            EE_AVAILABLE=False,
+            SELF_MANAGED_LOCAL_FEATURES=local,
+            BEHAVIORAL_BACKFILL_FINALIZER_ENABLED=enabled,
+        ):
+            setup_periodic_tasks(sender)
+        for name in ("finalize cohort backfill runs", "publish cohort backfill run gauges"):
+            tasks = [task for task in sender.add_periodic_task.call_args_list if task.kwargs.get("name") == name]
+            self.assertEqual(len(tasks), expected)
+            for task in tasks:
+                self.assertEqual(task.args[0], crontab(minute="*/2"))
+                self.assertEqual(task.kwargs["expires"], 180)
+        if deployment is None:
+            self.assertNotIn(
+                "dispatch static cohort reconciliations",
+                [task.kwargs.get("name") for task in sender.add_periodic_task.call_args_list],
+            )
+
+    @parameterized.expand(
+        [
             ("hobby", None, {"10 sec heartbeat": 60, "query performance heartbeat": 20}),
             ("cloud", "US", {"10 sec heartbeat": 10, "query performance heartbeat": 20}),
         ]

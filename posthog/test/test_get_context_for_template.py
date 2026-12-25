@@ -460,6 +460,19 @@ class TestGetContextForTemplate(APIBaseTest):
         assert page_with_fetched == json.loads(json.dumps(inline["posthog_app_context"], cls=TolerantJSONEncoder))
         assert fetched["feature_flags"] == inline["posthog_bootstrap"]["featureFlags"]
 
+    @mock.patch("posthog.utils.uses_local_access", return_value=True)
+    def test_private_page_includes_user_and_project_without_a_second_request(self, _local_access):
+        request = RequestFactory().get(f"/project/{self.team.pk}/home")
+        SessionMiddleware(lambda _request: HttpResponse()).process_request(request)
+        request.user = self.user
+
+        context = get_context_for_template("index.html", request)["posthog_app_context"]
+
+        assert "deferred" not in context
+        assert context["current_user"]["id"] == self.user.pk
+        assert context["current_team"]["id"] == self.team.pk
+        assert "product_intents" in context["current_team"]
+
     def test_app_context_loads_the_project_in_its_path_not_the_saved_one(self):
         page_team = Team.objects.create_with_data(initiating_user=self.user, organization=self.organization)
         assert self.user.team == self.team

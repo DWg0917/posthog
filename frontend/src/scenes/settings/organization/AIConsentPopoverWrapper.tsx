@@ -9,7 +9,7 @@ import { organizationLogic } from 'scenes/organizationLogic'
 import { AI_DATA_PROCESSING_LOCKED_REASON, aiConsentLogic } from '~/layout/ai/aiConsentLogic'
 
 import { AIAccessRequest } from './AIAccessRequest'
-import { getExternalAIProvidersTooltipTitle, openAIConsentLegalDialog } from './aiConsentCopy'
+import { getExternalAIProvidersTooltipTitle, getSelfManagedAIConsent, openAIConsentLegalDialog } from './aiConsentCopy'
 
 export function AIConsentPopoverContent({
     onApprove,
@@ -30,11 +30,15 @@ export function AIConsentPopoverContent({
     return (
         <div className="flex flex-col gap-2 m-1.5 max-w-prose">
             <p className="font-medium text-pretty">
-                PostHog AI needs your approval to potentially process identifying user data with{' '}
-                <Tooltip title={getExternalAIProvidersTooltipTitle()}>
-                    <dfn>external AI providers</dfn>
-                </Tooltip>
-                .{!hideTrainingDisclaimer && <i> Your data won't be used for training third-party models.</i>}
+                {getSelfManagedAIConsent() ?? (
+                    <>
+                        PostHog AI needs your approval to potentially process identifying user data with{' '}
+                        <Tooltip title={getExternalAIProvidersTooltipTitle()}>
+                            <dfn>external AI providers</dfn>
+                        </Tooltip>
+                        .{!hideTrainingDisclaimer && <i> Your data won't be used for training third-party models.</i>}
+                    </>
+                )}
             </p>
             <div className="flex gap-1.5 self-end">
                 <LemonButton data-attr="ai-consent-cancel" type="secondary" size="xsmall" onClick={onDismiss}>

@@ -7,6 +7,7 @@ from functools import cache, cached_property
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast, get_args
 from uuid import UUID
 
+from django.conf import settings
 from django.db.models import Case, CharField, Exists, F, ForeignKey, Model, OuterRef, Q, QuerySet, Value, When
 from django.db.models.functions import Cast
 
@@ -36,6 +37,10 @@ from products.access_control.backend.models.role import RoleMembership
 
 from .contracts import ObjectAccessRef
 from .enums import ResolvedAccessSourceSubjectValue, ResolvedAccessSourceValue
+
+
+def access_control_models_available() -> bool:
+    return EE_AVAILABLE or settings.SELF_MANAGED_LOCAL_FEATURES
 
 
 class AccessSource(Enum):
@@ -241,8 +246,8 @@ def ordered_access_levels(resource: APIScopeObject) -> list[AccessControlLevel]:
 def default_access_level(resource: APIScopeObject) -> AccessControlLevel:
     if resource == "data_deletion":
         return "none"
-    if resource in ["project"]:
-        return "admin"
+    if resource == "project":
+        return "member" if settings.SELF_MANAGED_LOCAL_FEATURES and not EE_AVAILABLE else "admin"
     if resource in ["organization"]:
         return "member"
     if resource in ["activity_log", "toolbar"]:
@@ -510,7 +515,9 @@ class UserAccessControl:
         default_rules: list[AccessControl] = []
         rules_by_member: dict[UUID, list[AccessControl]] = defaultdict(list)
         rules_by_role: dict[UUID, list[AccessControl]] = defaultdict(list)
-        if EE_AVAILABLE and memberships[0].organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
+        if access_control_models_available() and memberships[0].organization.is_feature_available(
+            AvailableFeature.ACCESS_CONTROL
+        ):
             for rule in AccessControl.objects.filter(team_id=team.id).filter(
                 Q(organization_member__isnull=True, role__isnull=True)
                 | Q(organization_member_id__in=[member.id for member in memberships], role__isnull=True)
@@ -639,7 +646,7 @@ class UserAccessControl:
         `team__organization_id` across the org's teams) are not in this set, so
         `_get_access_controls` falls back to a targeted query for those.
         """
-        if not EE_AVAILABLE or not self._team:
+        if not access_control_models_available() or not self._team:
             return []
         # No org-id annotation: this team-scoped pool is only ever matched on team_id (never
         # team__organization_id), so `_row_matches` never reads that attribute off these rows.
@@ -762,7 +769,7 @@ class UserAccessControl:
         return True
 
     def _get_access_controls(self, filters: dict) -> list[_AccessControl]:
-        if not EE_AVAILABLE or not self.access_controls_supported:
+        if not access_control_models_available() or not self.access_controls_supported:
             return []
 
         # Team-scoped lookups are served from the single bulk preload (filtered in memory);
@@ -837,7 +844,7 @@ class UserAccessControl:
         """
         Preload access controls for a list of objects
         """
-        if not EE_AVAILABLE:
+        if not access_control_models_available():
             return
 
         filter_groups: list[dict] = []
@@ -876,7 +883,7 @@ class UserAccessControl:
         Checking permissions can involve multiple queries to AccessControl e.g. project level, global resource level, and object level
         As we can know this upfront, we can optimize this by loading all the controls we will need upfront.
         """
-        if not EE_AVAILABLE:
+        if not access_control_models_available():
             return
 
         # Question - are we fundamentally loading every access control for the given resource? If so should we accept that fact and just load them all?
@@ -1291,7 +1298,7 @@ class UserAccessControl:
         ``None`` means no stored rule applies. This includes org admins, who bypass every rule.
         """
         membership = self._organization_membership
-        if not EE_AVAILABLE or not self._team or not membership or self.is_organization_admin:
+        if not access_control_models_available() or not self._team or not membership or self.is_organization_admin:
             return None
         role_ids = list(
             cast(Any, self._user)
@@ -1465,7 +1472,7 @@ class UserAccessControl:
         the query cache fingerprint. Empty for org admins (they bypass object AC) and when there is
         no team / EE / entitlement.
         """
-        if not EE_AVAILABLE or not self._team or self.is_organization_admin:
+        if not access_control_models_available() or not self._team or self.is_organization_admin:
             return {}
 
         if not self.access_controls_supported:
@@ -1497,7 +1504,7 @@ class UserAccessControl:
         Empty for org admins and when there is no team / EE / entitlement, matching
         `blocked_resource_ids_by_scope`.
         """
-        if not EE_AVAILABLE or not self._team or self.is_organization_admin:
+        if not access_control_models_available() or not self._team or self.is_organization_admin:
             return {}
 
         if not self.access_controls_supported:
@@ -1624,7 +1631,7 @@ class UserAccessControl:
         if user.is_staff or self.is_organization_admin:
             return queryset
 
-        if not EE_AVAILABLE:
+        if not access_control_models_available():
             return queryset
 
         if not self.access_controls_supported:

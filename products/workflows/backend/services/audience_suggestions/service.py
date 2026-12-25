@@ -15,6 +15,7 @@ from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded, ClickHouseQue
 from posthog.hogql_queries.utils.caller_context import map_in_caller_context
 from posthog.models import Team, User
 from posthog.ph_client import get_client
+from posthog.settings import EE_AVAILABLE
 from posthog.utils import get_instance_region
 
 from products.workflows.backend.facade.contracts import (
@@ -33,7 +34,10 @@ from products.workflows.backend.services.data_suggestions.builder import clean_c
 from products.workflows.backend.services.data_suggestions.event_volume import weekly_counts
 from products.workflows.backend.services.data_suggestions.ranking import MIN_WEEKLY_COUNT, guess_stage
 
-from ee.hogai.utils.feature_flags import is_privacy_mode_enabled
+if EE_AVAILABLE:
+    from ee.hogai.utils.feature_flags import is_privacy_mode_enabled
+else:
+    from posthog.llm.local_context import is_privacy_mode_enabled
 
 logger = structlog.get_logger(__name__)
 

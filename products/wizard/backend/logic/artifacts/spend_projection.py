@@ -2,6 +2,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from django.conf import settings
 from django.utils import timezone
 
 import structlog
@@ -13,7 +14,8 @@ from posthog.models import Team
 from products.wizard.backend.facade.contracts import WizardSpendProjection, WizardSpendProjectionItem, WizardSpendRange
 from products.wizard.backend.logic.artifacts.program_result import FIXED_IN_PULL_REQUEST, ProgramResult, SavingClaim
 
-from ee.billing.billing_manager import BillingManager
+if settings.EE_AVAILABLE:
+    from ee.billing.billing_manager import BillingManager
 
 logger = structlog.get_logger(__name__)
 
@@ -95,6 +97,8 @@ def _get_organization_billing(team_id: int) -> dict[str, Any] | None:
     Server-side on purpose: the user who started the run may not have billing access, and their token never
     needs it.
     """
+    if not settings.EE_AVAILABLE:
+        return None
     organization = Team.objects.select_related("organization").get(id=team_id).organization
     license = get_cached_instance_license()
     if license is None or not license.is_v2_license:

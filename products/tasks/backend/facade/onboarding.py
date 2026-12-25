@@ -13,6 +13,7 @@ from posthog.event_usage import groups
 from posthog.helpers.email_utils import email_domain
 from posthog.models.team.team import Team
 from posthog.models.user import User
+from posthog.settings import EE_AVAILABLE
 from posthog.temporal.oauth import MCP_READ_SCOPES
 
 from products.signals.backend.facade.api import enable_onboarding_signal_sources, waiting_reports
@@ -43,7 +44,8 @@ from products.tasks.backend.models import Task, TaskClientProvenance
 from products.tasks.backend.task_profiles import USER
 from products.tasks.backend.task_sources import idempotency_key_q
 
-from ee.billing.salesforce_enrichment.constants import PERSONAL_EMAIL_DOMAINS
+if EE_AVAILABLE:
+    from ee.billing.salesforce_enrichment.constants import PERSONAL_EMAIL_DOMAINS
 
 logger = structlog.get_logger(__name__)
 
@@ -78,7 +80,7 @@ def _started_session_id(team_id: int, user_id: int) -> UUID | None:
 
 def company_domain_from(email: str) -> str | None:
     domain = email_domain(email.strip().lower())
-    if not domain or domain in PERSONAL_EMAIL_DOMAINS:
+    if not EE_AVAILABLE or not domain or domain in PERSONAL_EMAIL_DOMAINS:
         return None
     return normalize_target(domain)
 

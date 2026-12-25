@@ -42,6 +42,7 @@ from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.visitor import clone_expr
 
 from posthog.clickhouse.client.connection import Workload
+from posthog.clickhouse.self_managed_signals import sharded_signals_enabled
 from posthog.dataclasses import frozen
 from posthog.hogql_queries.paginators import HogQLHasMorePaginator
 from posthog.hogql_queries.query_runner import AnalyticsQueryRunner, ExecutionMode, QueryRunner
@@ -746,6 +747,14 @@ class TraceSpansQueryRunner(TraceSpansQueryRunnerMixin, AnalyticsQueryRunner[Tra
         """The single-trace view reads span events. The column is large, so list queries skip it unless they ask."""
         return bool(self.query.traceId or self.query.includeEvents) and not self.query.excludeAttributes
 
+    def _attributes_column(self) -> ast.Expr:
+        if self.query.excludeAttributes:
+            return parse_expr("map()")
+        if sharded_signals_enabled():
+            # Window queries across shards can misalign the ALIAS column with events. Read its backing map.
+            return parse_expr("mapApply((k, v) -> tuple(left(k, -5), v), attributes_map_str)")
+        return parse_expr("attributes")
+
     def _events_column(self) -> ast.Expr:
         # Select an empty array when skipped, so the positional result mapping stays stable.
         return parse_expr("events" if self._include_events else "[] AS events")
@@ -965,7 +974,7 @@ class TraceSpansQueryRunner(TraceSpansQueryRunnerMixin, AnalyticsQueryRunner[Tra
                 # SELECT a column so the positional result mapping stays stable — an empty map
                 # instead of the real one. Unaliased: an `AS attributes` alias would shadow the
                 # table field and break span/resource attribute filters in the same query.
-                "attributes": parse_expr("map()" if self.query.excludeAttributes else "attributes"),
+                "attributes": self._attributes_column(),
                 "resource_attributes": parse_expr("map()" if self.query.excludeAttributes else "resource_attributes"),
                 "events": self._events_column(),
             },
@@ -1121,6 +1130,11 @@ class TraceSpansQueryRunner(TraceSpansQueryRunnerMixin, AnalyticsQueryRunner[Tra
         projection holds, so ClickHouse answers it from the projection and never opens those filters.
         HogQL adds the team_id guard to the subquery, which is why the projection must hold team_id.
         """
+        # Different shards can have the same part name and row offset. A GLOBAL IN would match both.
+        if sharded_signals_enabled():
+            return parse_expr(
+                "trace_id = {trace_id}", placeholders={"trace_id": ast.Constant(value=self._trace_id_b64)}
+            )
         return parse_expr(
             "(_part, _part_offset) IN (SELECT _part, _part_offset FROM posthog.trace_spans WHERE trace_id = {trace_id})",
             placeholders={"trace_id": ast.Constant(value=self._trace_id_b64)},
@@ -1136,7 +1150,7 @@ class TraceSpansQueryRunner(TraceSpansQueryRunnerMixin, AnalyticsQueryRunner[Tra
         are the span's own timestamp / duration.
         """
         where_exprs: list[ast.Expr] = [self.where()]
-        if self._unbounded_trace_lookup:
+        if self._unbounded_trace_lookup and not sharded_signals_enabled():
             where_exprs.append(self._unbounded_trace_filter())
 
         # Time order keysets on (timestamp, span_id) in the WHERE; duration order offset-paginates via
@@ -1193,7 +1207,7 @@ class TraceSpansQueryRunner(TraceSpansQueryRunnerMixin, AnalyticsQueryRunner[Tra
         """,
             placeholders={
                 "where": where,
-                "attributes": parse_expr("map()" if self.query.excludeAttributes else "attributes"),
+                "attributes": self._attributes_column(),
                 "resource_attributes": parse_expr("map()" if self.query.excludeAttributes else "resource_attributes"),
                 "events": self._events_column(),
             },

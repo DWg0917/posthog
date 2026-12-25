@@ -1,3 +1,6 @@
+#[cfg(feature = "self-managed")]
+mod self_managed;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -78,8 +81,15 @@ async fn async_main(config: Config) -> Result<()> {
     init_tracing();
     log_startup(&config);
 
+    #[cfg(not(feature = "self-managed"))]
+    anyhow::ensure!(
+        std::env::var_os("COHORT_HOST_ID").is_none(),
+        "COHORT_HOST_ID requires the self-managed lease guard"
+    );
     config.validate_startup()?;
     let claim = config.split_claim()?;
+    #[cfg(feature = "self-managed")]
+    let (mut lease, config) = self_managed::acquire(config).await?;
 
     let lineage = config
         .checkpoint_enabled
@@ -338,9 +348,25 @@ async fn async_main(config: Config) -> Result<()> {
         .context("checking the checkpoint directory")?;
     }
     let admitted = AdmittedSplit::admit(claim, groups.clone()).await;
-    let (store, restore) = open_store(&config, &admitted, lineage, groups.clone())
-        .await
-        .context("opening RocksDB state store")?;
+    #[cfg(feature = "self-managed")]
+    let require_state = lease.require_state() || admitted.has_commits();
+    #[cfg(not(feature = "self-managed"))]
+    let require_state = false;
+    let (store, restore) = if require_state {
+        cohort_stream_processor::store::durability::recovery::reopen_store(
+            &config,
+            &admitted,
+            lineage,
+            groups.clone(),
+        )
+        .await?
+    } else {
+        open_store(&config, &admitted, lineage, groups.clone())
+            .await
+            .context("opening RocksDB state store")?
+    };
+    #[cfg(feature = "self-managed")]
+    lease.publish().await?;
     let claimed = {
         let groups = groups.clone();
         tokio::task::spawn_blocking(move || admitted.claim(&groups))
@@ -736,6 +762,8 @@ async fn async_main(config: Config) -> Result<()> {
     metrics_handle.work_completed();
 
     guard.wait().await?;
+    #[cfg(feature = "self-managed")]
+    lease.release_after_drain().await;
 
     info!(service = SERVICE_NAME, "service stopped");
     Ok(())

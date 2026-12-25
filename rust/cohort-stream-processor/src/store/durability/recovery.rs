@@ -213,6 +213,29 @@ pub async fn open_store(
 ) -> Result<(CohortStore, Option<PendingRestore>), StoreError> {
     let boot = restore_until_ready(config.clone(), admitted.clone(), lineage, groups).await;
 
+    open_prepared(config, admitted, boot)
+}
+
+/// A previous owner advanced offsets. Starting cold would discard its history.
+pub async fn reopen_store(
+    config: &Config,
+    admitted: &AdmittedSplit,
+    lineage: Option<CheckpointLineage>,
+    groups: Arc<InputGroups>,
+) -> anyhow::Result<(CohortStore, Option<PendingRestore>)> {
+    let boot = restore_until_ready(config.clone(), admitted.clone(), lineage, groups).await;
+    anyhow::ensure!(
+        !matches!(boot, BootStore::Created),
+        "A previous processor was active but no recoverable store was found"
+    );
+    Ok(open_prepared(config, admitted, boot)?)
+}
+
+fn open_prepared(
+    config: &Config,
+    admitted: &AdmittedSplit,
+    boot: BootStore,
+) -> Result<(CohortStore, Option<PendingRestore>), StoreError> {
     // A published restore leaves a store at the path, so `effective_wipe_on_start` keeps it.
     let store_config = config.store_config(admitted.ownership());
     info!(

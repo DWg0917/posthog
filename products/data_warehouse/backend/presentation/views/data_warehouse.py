@@ -30,6 +30,7 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.user import User
 from posthog.permissions import is_service_auth
+from posthog.settings import EE_AVAILABLE
 from posthog.utils import convert_property_value, flatten
 
 from products.access_control.backend.facade.user_access_control import access_level_satisfied_for_resource
@@ -89,7 +90,8 @@ from products.warehouse_sources.backend.facade.types import (
     ExternalDataSourceStatus,
 )
 
-from ee.billing.billing_manager import BillingManager
+if EE_AVAILABLE:
+    from ee.billing.billing_manager import BillingManager
 
 logger = structlog.get_logger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -525,8 +527,10 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         breakdown_of_rows_by_source: dict[str, int] = {}
 
         try:
-            billing_manager = BillingManager(get_cached_instance_license())
-            org_billing = billing_manager.get_billing(organization=self.team.organization)
+            org_billing = None
+            if EE_AVAILABLE:
+                billing_manager = BillingManager(get_cached_instance_license())
+                org_billing = billing_manager.get_billing(organization=self.team.organization)
 
             if org_billing and org_billing.get("billing_period"):
                 billing_period = org_billing["billing_period"]

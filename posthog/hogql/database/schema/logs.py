@@ -1,5 +1,7 @@
 from typing import TYPE_CHECKING, Literal
 
+from django.conf import settings
+
 from posthog.hogql.database.models import (
     DANGEROUS_NoTeamIdCheckTable,
     DateTimeDatabaseField,
@@ -13,6 +15,7 @@ from posthog.hogql.database.models import (
 from posthog.hogql.database.schema.traffic_type import log_traffic_fields
 
 from posthog.clickhouse.workload import Workload
+from posthog.cloud_utils import uses_local_access
 
 if TYPE_CHECKING:
     from posthog.hogql.context import HogQLContext
@@ -30,6 +33,8 @@ HOGQL_MAX_BYTES_TO_READ_FOR_LOGS_USER_QUERIES_BY_TIER: dict[Literal["free", "pai
 
 def get_hogql_max_bytes_to_read_for_logs_user_queries(organization: "Organization | None") -> int:
     """Read-byte budget for user-provided HogQL queries on log tables, scaled by plan tier."""
+    if organization is not None and uses_local_access():
+        return settings.SELF_MANAGED_LOG_QUERY_MAX_BYTES
     tier = organization.get_plan_tier() if organization is not None else "free"
     return HOGQL_MAX_BYTES_TO_READ_FOR_LOGS_USER_QUERIES_BY_TIER[tier]
 

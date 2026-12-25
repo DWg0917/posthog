@@ -6,6 +6,7 @@ from django.urls import reverse
 from django.utils.html import format_html
 
 from posthog.admin.console.conversation_checkpoints_tool import TOOL_KEY
+from posthog.settings import EE_AVAILABLE
 
 from products.posthog_ai.backend.models.assistant import Conversation
 
@@ -21,7 +22,7 @@ class ConversationAdmin(admin.ModelAdmin):
     # isn't guaranteed registered when ConversationAdmin's system checks run (admin.E039).
     # raw_id_fields needs no registered target admin and still avoids the full-table <select>.
     raw_id_fields = ("task",)
-    readonly_fields = ("checkpoint_storage",)
+    readonly_fields = ("checkpoint_storage",) if EE_AVAILABLE else ()
     ordering = ("-updated_at",)
 
     def has_add_permission(self, request) -> bool:

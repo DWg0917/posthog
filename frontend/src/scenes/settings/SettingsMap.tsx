@@ -189,7 +189,11 @@ import { TracingDistinctIdAttributeKeys } from './environment/TracingDistinctIdA
 import { TracingSessionIdAttributeKeys } from './environment/TracingSessionIdAttributeKeys'
 import { UsageMetricsConfig } from './environment/UsageMetricsConfig'
 import { WebAnalyticsEnablePreAggregatedTables } from './environment/WebAnalyticsAPISetting'
-import { AIHipaaDisclaimer, getExternalAIProvidersTooltipTitle } from './organization/aiConsentCopy'
+import {
+    AIHipaaDisclaimer,
+    getExternalAIProvidersTooltipTitle,
+    getSelfManagedAIConsent,
+} from './organization/aiConsentCopy'
 import { ApprovalPolicies } from './organization/Approvals/ApprovalPolicies'
 import { ChangeRequestsList } from './organization/Approvals/ChangeRequestsList'
 import { CIMDVerificationTokens } from './organization/CIMDVerificationTokens'
@@ -2535,7 +2539,7 @@ export const SETTINGS_MAP: SettingSection[] = [
             {
                 id: 'organization-ai-consent',
                 title: 'AI service providers',
-                description: (
+                description: getSelfManagedAIConsent() ?? (
                     <>
                         PostHog AI features, such as the PostHog AI chat, use{' '}
                         <Tooltip title={getExternalAIProvidersTooltipTitle()}>

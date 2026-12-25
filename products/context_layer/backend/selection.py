@@ -26,12 +26,16 @@ from posthog.llm.system_one import JsonValue, NoulAnswer, NoulQuestion
 from posthog.llm.system_one_client import GATEWAY_MAX_QUESTIONS, build_system_one_client
 from posthog.models.scoping import team_scope
 from posthog.models.user import User
+from posthog.settings import EE_AVAILABLE
 
 from products.context_layer.backend.posthog_skills import MAX_SKILL_START_CHARS, PostHogSkill, posthog_skills
 from products.tasks.backend.facade.api import is_current_task_run_actor
 from products.tasks.backend.models import Task, TaskRun
 
-from ee.hogai.utils.feature_flags import is_privacy_mode_enabled
+if EE_AVAILABLE:
+    from ee.hogai.utils.feature_flags import is_privacy_mode_enabled
+else:
+    from posthog.llm.local_context import is_privacy_mode_enabled
 
 if TYPE_CHECKING:
     from posthog.llm.system_one_client import SystemOneClient

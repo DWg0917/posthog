@@ -1,5 +1,8 @@
 from typing import TYPE_CHECKING
 
+from posthog.cloud_utils import uses_local_access
+from posthog.settings import EE_AVAILABLE
+
 from products.subscriptions.backend.temporal.activities import (
     advance_next_delivery_date,
     create_delivery_record,
@@ -11,7 +14,6 @@ from products.subscriptions.backend.temporal.activities import (
     update_delivery_record,
     validate_subscription_for_delivery,
 )
-from products.subscriptions.backend.temporal.ai_subscription.activities import generate_ai_subscription_report
 from products.subscriptions.backend.temporal.snapshot_activities import snapshot_subscription_insights
 from products.subscriptions.backend.temporal.workflows import (
     HandleSubscriptionValueChangeWorkflow,
@@ -27,7 +29,6 @@ WORKFLOWS = [
     ScheduleAllSubscriptionsWorkflow,
     HandleSubscriptionValueChangeWorkflow,
     ProcessSubscriptionWorkflow,
-    ProcessAISubscriptionWorkflow,
 ]
 
 ACTIVITIES: list[ActivityDefinition] = [
@@ -37,9 +38,18 @@ ACTIVITIES: list[ActivityDefinition] = [
     deliver_subscription,
     deliver_subscription_v2,
     notify_subscription_delivery_failure,
-    generate_ai_subscription_report,
     advance_next_delivery_date,
     create_delivery_record,
     update_delivery_record,
     snapshot_subscription_insights,
 ]
+
+
+if EE_AVAILABLE:
+    from products.subscriptions.backend.temporal.ai_subscription.activities import generate_ai_subscription_report
+elif uses_local_access():
+    from products.subscriptions.backend.temporal.local_report import generate_ai_subscription_report
+
+if EE_AVAILABLE or uses_local_access():
+    WORKFLOWS.append(ProcessAISubscriptionWorkflow)
+    ACTIVITIES.append(generate_ai_subscription_report)

@@ -145,11 +145,10 @@ impl IngestionConsumer {
         handle: Handle,
         debug_recorder: Option<Arc<DebugRecorder>>,
     ) -> anyhow::Result<Self> {
-        // Endpointslice mode discovers workers at runtime, so it has no static
-        // readiness list.
+        // Dynamic discovery gates startup before we create the Kafka consumer.
         let worker_urls = match config.worker_discovery_mode {
             DiscoveryMode::Static => config.worker_urls(),
-            DiscoveryMode::EndpointSlice => Vec::new(),
+            DiscoveryMode::EndpointSlice | DiscoveryMode::DockerDns => Vec::new(),
         };
         if config.worker_discovery_mode == DiscoveryMode::Static && worker_urls.is_empty() {
             anyhow::bail!("No worker addresses configured");

@@ -41,6 +41,7 @@ from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.logger import get_logger, get_write_only_logger
 
 from products.batch_exports.backend.facade.enums import S3_SUPPORTED_COMPRESSIONS as SUPPORTED_COMPRESSIONS
+from products.batch_exports.backend.logic.local_storage import LocalDownloadStorage
 from products.batch_exports.backend.service import (
     BatchExportField,
     BatchExportInsertInputs,
@@ -484,7 +485,9 @@ async def insert_into_s3_activity_from_stage(inputs: S3InsertInputs) -> S3BatchE
 
 
 async def insert_into_s3_from_stage(
-    inputs: S3InsertInputs, resolved_credentials: ResolvedS3Credentials, file_name_prefix: str | None = None
+    inputs: S3InsertInputs,
+    resolved_credentials: ResolvedS3Credentials | LocalDownloadStorage,
+    file_name_prefix: str | None = None,
 ) -> S3BatchExportResult:
     """Write data staged in our internal S3 stage to a target S3 bucket.
 
@@ -504,9 +507,10 @@ async def insert_into_s3_from_stage(
     if inputs.compression is not None and inputs.compression not in SUPPORTED_COMPRESSIONS[inputs.file_format]:
         raise UnsupportedCompressionError(inputs.compression)
 
-    credentials = resolved_credentials.credentials
-    endpoint_url = resolved_credentials.endpoint_url
-    refresh_credentials = resolved_credentials.refresh_using
+    if isinstance(resolved_credentials, LocalDownloadStorage):
+        if inputs.bucket_name != resolved_credentials.bucket:
+            raise ValueError("Expected the configured download bucket")
+        resolved_credentials.validate_key(get_s3_key_from_inputs(inputs, file_name_prefix=file_name_prefix))
 
     external_logger = EXTERNAL_LOGGER.bind()
     external_logger.info(
@@ -563,19 +567,26 @@ async def insert_into_s3_from_stage(
                 max_file_size_bytes=inputs.max_file_size_mb * 1024 * 1024 if inputs.max_file_size_mb else 0,
             )
 
-        async with s3_client(
-            credentials,
-            use_virtual_style_addressing=inputs.use_virtual_style_addressing,
-            region=inputs.region,
-            endpoint_url=endpoint_url,
-            refresh_using=refresh_credentials,
-        ) as client:
+        if isinstance(resolved_credentials, LocalDownloadStorage):
+            destination = resolved_credentials.client()
+            use_aws_checksum = False
+        else:
+            destination = s3_client(
+                resolved_credentials.credentials,
+                use_virtual_style_addressing=inputs.use_virtual_style_addressing,
+                region=inputs.region,
+                endpoint_url=resolved_credentials.endpoint_url,
+                refresh_using=resolved_credentials.refresh_using,
+            )
+            use_aws_checksum = resolved_credentials.endpoint_url is None
+
+        async with destination as client:
             consumer = ConcurrentS3Consumer.from_inputs(
                 s3_client=client,
                 s3_inputs=inputs,
                 part_size=settings.BATCH_EXPORT_S3_UPLOAD_CHUNK_SIZE_BYTES,
                 max_concurrent_uploads=settings.BATCH_EXPORT_S3_MAX_CONCURRENT_UPLOADS,
-                checksum_algorithm="CRC64NVME" if endpoint_url is None else None,
+                checksum_algorithm="CRC64NVME" if use_aws_checksum else None,
                 file_name_prefix=file_name_prefix,
             )
 

@@ -5,6 +5,7 @@ mod committer;
 pub mod config;
 pub mod consumer;
 pub mod debug_recorder;
+pub mod docker_dns;
 pub mod grpc_transport;
 pub mod kafka_stats;
 pub mod ledger_rejection;

@@ -36,9 +36,11 @@ from posthog.models.activity_logging.activity_log import (
 from posthog.models.user import User
 from posthog.models.webauthn_credential import WebauthnCredential
 from posthog.session.activity import revoke_other_sessions
+from posthog.settings import EE_AVAILABLE
 from posthog.tasks.email import send_password_reset, send_two_factor_reset_email
 
-from ee.admin.loginas_views import start_impersonation
+if EE_AVAILABLE:
+    from ee.admin.loginas_views import start_impersonation
 
 # Every relation is counted with its own capped query, so this bounds how much of a table the
 # preview reads. The exact figure past the cap doesn't change the operator's decision.
@@ -246,7 +248,6 @@ def log_in_as_user(request: HttpRequest, obj: Model, form: forms.Form | None) ->
     return start_impersonation(request, str(obj.pk), read_only=form.cleaned_data["read_only"])
 
 
-@console.register_panel
 class UserImpersonationPanel(Panel):
     record = "user"
     key = "log-in-as"
@@ -277,6 +278,10 @@ class UserImpersonationPanel(Panel):
                 header=True,
             )
         ]
+
+
+if EE_AVAILABLE:
+    console.register_panel(UserImpersonationPanel)
 
 
 @frozen

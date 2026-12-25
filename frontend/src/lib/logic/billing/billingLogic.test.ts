@@ -706,6 +706,31 @@ describe('billingLogic', () => {
         expect(billingLogic.values.billingEntryUrl).toBe(expected.billingEntryUrl)
     })
 
+    it.each([
+        [OrganizationMembershipLevel.Member, null],
+        [OrganizationMembershipLevel.Admin, urls.organizationBilling()],
+        [OrganizationMembershipLevel.Owner, urls.organizationBilling()],
+    ] as const)('uses local billing permissions for membership level %s', async (membershipLevel, expected) => {
+        billingLogic.mount()
+        await expectLogic(preflightLogic).toFinishAllListeners()
+        preflightLogic.actions.loadPreflightSuccess({
+            ...preflightLogic.values.preflight!,
+            cloud: false,
+            self_managed_billing: true,
+        })
+        organizationLogic.actions.loadCurrentOrganizationSuccess({
+            ...MOCK_DEFAULT_ORGANIZATION,
+            membership_level: membershipLevel,
+        })
+        const flag =
+            membershipLevel === OrganizationMembershipLevel.Member
+                ? FEATURE_FLAGS.MEMBER_BILLING_USAGE_SPEND_READ_ACCESS
+                : FEATURE_FLAGS.OWNER_ONLY_BILLING
+        featureFlagLogic.actions.setFeatureFlags([flag], { [flag]: true })
+
+        expect(billingLogic.values.billingEntryUrl).toBe(expected)
+    })
+
     const loadOpenInvoiceBanner = async (
         billing: Partial<BillingType>,
         openInvoices: { count: number; link: string | null },

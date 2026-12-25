@@ -47,3 +47,13 @@ class TolerantJSONEncoder(DjangoJSONEncoder):
 @register.filter
 def page_json_script(value: object, element_id: str) -> SafeString:
     return json_script(value, element_id, encoder=TolerantJSONEncoder)
+
+
+class CompactPageJSONEncoder(TolerantJSONEncoder):
+    item_separator = ","
+    key_separator = ":"
+
+
+@register.filter
+def compact_app_context(value: object) -> SafeString:
+    return json_script(value, "posthog-app-context", encoder=CompactPageJSONEncoder)

@@ -1,0 +1,17 @@
+FROM golang:1.26.10 AS builder
+WORKDIR /code
+COPY go.sum go.mod ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY . ./
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    go build -mod=readonly -p 4 -trimpath -o /livestream .
+
+FROM builder AS tests
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    go test -mod=readonly -p 4 ./...
+
+FROM debian:trixie-slim
+COPY --from=builder /livestream /livestream
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+USER nobody
+CMD ["/livestream"]

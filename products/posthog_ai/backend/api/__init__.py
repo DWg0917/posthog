@@ -1,4 +1,9 @@
-from .mcp_tools import MCPToolsViewSet
-from .turn_suggestions import TurnSuggestionsViewSet
+from posthog.settings import EE_AVAILABLE
 
-__all__ = ["MCPToolsViewSet", "TurnSuggestionsViewSet"]
+if EE_AVAILABLE:
+    from .mcp_tools import MCPToolsViewSet
+    from .turn_suggestions import TurnSuggestionsViewSet
+
+    __all__ = ["MCPToolsViewSet", "TurnSuggestionsViewSet"]
+else:
+    __all__ = []

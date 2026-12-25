@@ -11,6 +11,7 @@ chrono = { workspace = true }
 common-alloc = { path = "../common/alloc" }
 common-log-redaction = { path = "../common/log-redaction" }
 common-continuous-profiling = { path = "../common/continuous_profiling" }
+common-dns = { path = "../common/dns" }
 common-kafka-consumer = { path = "../common/kafka-consumer" }
 common-worker-routing = { path = "../ingestion/worker-routing" }
 dashmap = { workspace = true }

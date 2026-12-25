@@ -1,0 +1,59 @@
+{% extends "platform_admin/base.html" %}
+{% load platform_ui %}
+{% block subtitle %}<p class="subtle">{{ company.org.pk }} · {{ company.org.project_count }} 个项目 · {{ company.org.member_count }} 位成员</p>{% endblock %}
+{% block actions %}
+    {% if company.org.is_pending_deletion %}<span class="badge bad">待删除</span>
+    {% elif company.org.is_active == False %}<span class="badge bad">已停用</span>{% if can_manage %}<a class="button" href="{% url 'platform_admin:change' 'enable' company.org.pk %}">启用企业</a>{% endif %}
+    {% else %}<span class="badge good">企业已启用</span>{% if can_suspend %}<a class="button" href="{% url 'platform_admin:change' 'disable' company.org.pk %}">停用企业</a>{% endif %}
+    {% endif %}
+{% endblock %}
+{% block content %}
+{% with c=company %}
+    {% if c.warnings %}<div class="notice warn">{{ c.warnings|join:" · " }}</div>{% endif %}
+    <div class="split">
+        <section><h2>订阅与权益</h2><div class="panel">
+            <div class="bar"><strong>{{ c.account.plan.name|default:"部署默认" }}</strong>{% include "platform_admin/status.html" %}</div>
+            {% if c.account.plan %}<p class="subtle">{{ c.account.starts_on|date:"Y-m-d" }} 至 {{ c.account.ends_on|date:"Y-m-d"|default:"长期" }}（UTC）</p>{% else %}<p class="subtle">尚未分配套餐，沿用部署时启用的功能。</p>{% endif %}
+            <div class="chips">{% for feature in c.features %}<span class="badge">{{ feature }}</span>{% empty %}仅基础功能{% endfor %}</div>
+            <div class="line">月事件预警线<strong>{{ c.policy.event_budget|limit_label }}</strong></div>
+            {% if can_manage and not c.org.is_pending_deletion %}<div class="actions">
+                <a class="button primary" href="{% url 'platform_admin:change' 'assign' c.org.pk %}">{% if c.account.plan %}更换套餐{% else %}分配套餐{% endif %}</a>
+                {% if c.account.renewable %}<a class="button" href="{% url 'platform_admin:change' 'renew' c.org.pk %}">续期</a>{% endif %}
+                {% if c.state == '生效中' or c.state == '待生效' %}<a class="danger-link" href="{% url 'platform_admin:change' 'cancel' c.org.pk %}">终止订阅</a>{% endif %}
+            </div>{% endif %}
+        </div></section>
+        <section><h2>AI 配置</h2><div class="panel">
+            <div class="line">模型<strong>{{ c.model }}</strong></div>
+            <div class="line">企业数据处理授权<strong>{{ c.org.is_ai_data_processing_approved|yesno:"已同意,待同意,待同意" }}</strong></div>
+            <div class="line">生效中的月调用上限<strong>{{ c.policy.ai_limit|limit_label }}</strong></div>
+            {% if can_manage and not c.org.is_pending_deletion %}<div class="actions"><a class="button" href="{% url 'platform_admin:change' 'ai' c.org.pk %}">配置 AI</a></div>{% endif %}
+        </div></section>
+    </div>
+    <section>
+        <div class="bar"><h2>用量与费用</h2>
+            <form method="get" class="actions"><input type="month" name="month" aria-label="统计月份（UTC）" value="{{ month }}" max="{{ today|date:'Y-m' }}"><button>查看</button></form>
+        </div>
+        <div class="metrics">
+            <div><span>事件量</span><strong>{{ c.events|quantity }}</strong></div>
+            <div><span>AI 调用</span><strong>{{ c.calls|quantity }}</strong></div>
+            <div><span>每百万事件单价</span><strong>¥ {{ c.price }}</strong></div>
+            <div><span>估算合计</span><strong>{% if c.cost %}¥ {{ c.cost }}{% else %}未统计{% endif %}</strong></div>
+        </div>
+        <div class="bar note"><small>{{ month }} UTC · {% if c.usage.refreshed_at %}事件统计至 {{ c.usage.refreshed_at|date:"Y-m-d H:i" }} UTC{% else %}尚未更新事件用量{% endif %}</small>
+        {% if can_manage and not c.org.is_pending_deletion %}<div class="actions">
+            <a href="{% url 'platform_admin:change' 'price' c.org.pk %}">调整单价</a>
+            <form method="post" action="{% url 'platform_admin:statement' c.org.pk 'refresh' %}">{% csrf_token %}<input type="hidden" name="month" value="{{ month }}"><button>更新用量</button></form>
+            {% if c.cost %}<form method="post" data-download action="{% url 'platform_admin:statement' c.org.pk 'export' %}">{% csrf_token %}<input type="hidden" name="month" value="{{ month }}"><button>导出 JSON 账单</button></form>{% endif %}
+        </div>{% endif %}</div>
+        <div class="grid-scroll"><table class="adaptive"><thead><tr><th>项目</th><th>环境</th><th class="num">事件量</th></tr></thead>
+            <tbody>{% for team in teams %}<tr><td>{{ team.project__name }}</td><td data-column="环境">{{ team.name }} · #{{ team.pk }}</td><td data-column="事件量" class="num">{{ team.events|quantity }}</td></tr>
+            {% empty %}<tr><td colspan="3" class="empty">此企业暂无项目。</td></tr>{% endfor %}</tbody>
+        </table></div>
+        {% if rates %}<details class="prices"><summary>最近调价</summary>
+        {% for rate in rates %}<div class="line">{{ rate.month|date:"Y-m" }} 起 <strong>¥ {{ rate.price_fen_per_million|yuan }} / 百万事件</strong></div>{% endfor %}</details>{% endif %}
+    </section>
+    <section><div class="bar"><h2>操作记录</h2><a href="{% url 'platform_admin:section' 'audit' %}?org={{ c.org.pk }}">全部记录 →</a></div>
+        {% include "platform_admin/history.html" with records=history %}
+    </section>
+{% endwith %}
+{% endblock %}

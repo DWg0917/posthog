@@ -19,6 +19,7 @@ from posthog.auth import (
     PersonalAPIKeyAuthentication,
     SharingAccessTokenAuthentication,
 )
+from posthog.cloud_utils import uses_local_access
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Organization
 from posthog.models.utils import hash_key_value
@@ -61,6 +62,10 @@ SNAPSHOT_DEFAULT_TIER = "free"
 
 def snapshot_rates() -> dict[str, dict[str, str]]:
     return {
+        "self_managed": {
+            "snapshots_burst": f"{settings.SELF_MANAGED_REPLAY_REQUESTS_PER_MINUTE}/minute",
+            "snapshots_sustained": f"{settings.SELF_MANAGED_REPLAY_REQUESTS_PER_HOUR}/hour",
+        },
         "free": {
             "snapshots_burst": settings.SNAPSHOT_RATE_FREE_BURST,
             "snapshots_sustained": settings.SNAPSHOT_RATE_FREE_SUSTAINED,
@@ -81,6 +86,10 @@ SNAPSHOT_RATES = snapshot_rates()
 
 def listing_rates() -> dict[str, dict[str, str]]:
     return {
+        "self_managed": {
+            "listing_burst": f"{settings.SELF_MANAGED_REPLAY_REQUESTS_PER_MINUTE}/minute",
+            "listing_sustained": f"{settings.SELF_MANAGED_REPLAY_REQUESTS_PER_HOUR}/hour",
+        },
         "free": {
             "listing_burst": settings.LISTING_RATE_FREE_BURST,
             "listing_sustained": settings.LISTING_RATE_FREE_SUSTAINED,
@@ -100,6 +109,8 @@ LISTING_RATES = listing_rates()
 
 
 def get_cached_org_tier(team_id: int) -> str:
+    if uses_local_access():
+        return "self_managed"
     # v2 cache key: classifier was widened to the full ENTERPRISE_FEATURES - SCALE_FEATURES
     # set plus ACCESS_CONTROL; keyed separately so stale pre-migration values don't serve.
     cache_key = f"replay_org_tier_v2_{team_id}"
@@ -118,9 +129,9 @@ class _TierAwareReplayThrottle(PersonalApiKeyRateThrottle):
         raise NotImplementedError("Subclasses must implement _get_rates")
 
     def _apply_tier_rates(self, tier: str) -> None:
-        if self.scope is None:
+        base_scope = type(self).scope
+        if base_scope is None:
             raise ValueError("_TierAwareReplayThrottle subclasses must set scope")
-        base_scope = self.scope
         rates = self._get_rates()
         resolved_tier = tier if tier in rates else SNAPSHOT_DEFAULT_TIER
         self.rate = rates[resolved_tier][base_scope]

@@ -8,6 +8,8 @@ from posthog.test.base import APIBaseTest, ClickhouseTestMixin
 from unittest import TestCase
 from unittest.mock import patch
 
+from django.test import override_settings
+
 from parameterized import parameterized
 from rest_framework import status
 
@@ -246,6 +248,27 @@ class TestLogsContextAPI(ClickhouseTestMixin, APIBaseTest):
         assert body["truncated"] is False
         assert body["next_cursor"] is None
         assert body["spans_summary"] is None
+
+    @time_machine.travel(_NOW, tick=False)
+    @override_settings(
+        SELF_MANAGED_CLICKHOUSE_CLUSTER=True,
+        SELF_MANAGED_SHARD_LOGS_AND_TRACES=True,
+        EE_AVAILABLE=False,
+        CLOUD_DEPLOYMENT=None,
+    )
+    def test_sharded_trace_anchor_does_not_depend_on_replica_part_offsets(self) -> None:
+        self._seed_trace()
+        with patch.object(
+            LogsContextRunner, "_execute", autospec=True, side_effect=LogsContextRunner._execute
+        ) as execute:
+            body = self._request({"anchor": {"traceId": _TRACE_HEX}, "include": ["spans"]})
+        self.assertEqual(body["anchor"]["trace_id"], _TRACE_HEX)
+        predicates = [
+            call.args[2]["where"].to_hogql() for call in execute.call_args_list if "posthog.trace_spans" in call.args[1]
+        ]
+        self.assertEqual(len(predicates), 1)
+        self.assertIn(_b64_hex(_TRACE_HEX), predicates[0])
+        self.assertNotIn("_part_offset", predicates[0])
 
     @time_machine.travel(_NOW, tick=False)
     def test_trace_anchor_with_spans_include_summarizes_the_trace(self) -> None:

@@ -113,7 +113,7 @@ func (b *RedisEventBroker) doPublish(ctx context.Context, event PostHogEvent) {
 
 	if err := b.client.Do(ctx, b.client.B().Spublish().Channel(channelName(event.Token)).Message(string(data)).Build()).Error(); err != nil {
 		if ctx.Err() == nil {
-			log.Printf("redis publish failed for distinct id %s", event.DistinctId)
+			log.Printf("redis publish failed (%T)", err)
 			metrics.RedisPublishErrorsTotal.Inc()
 		}
 		return
@@ -275,7 +275,7 @@ func (tr *TokenRouter) subscribeChannel(ctx context.Context, token string) {
 			}
 
 			if err != nil {
-				log.Printf("redis receive %s: %v (retrying in %s)", token, err, backoff)
+				log.Printf("redis receive failed (%T), retrying in %s", err, backoff)
 				metrics.RedisErrors.WithLabelValues("receive").Inc()
 				select {
 				case <-chCtx.Done():
@@ -312,7 +312,7 @@ func (tr *TokenRouter) registerToken(ctx context.Context, token string) {
 		writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		if err := tr.registry.Heartbeat(writeCtx, []string{token}); err != nil {
-			log.Printf("subscriber registry register %s: %v", token, err)
+			log.Printf("subscriber registry register failed (%T)", err)
 		}
 	}()
 }

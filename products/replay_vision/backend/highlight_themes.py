@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from posthog.dataclasses import frozen
 from posthog.models.utils import uuid7
+from posthog.settings import EE_AVAILABLE
 
 from products.replay_vision.backend.consent import is_ai_data_processing_approved
 from products.replay_vision.backend.core.scanners.stored_config import parse_scanner_config
@@ -45,7 +46,10 @@ from products.replay_vision.backend.semantic_space import (
     unpack,
 )
 
-from ee.hogai.utils.untrusted import neutralize_markup
+if EE_AVAILABLE:
+    from ee.hogai.utils.untrusted import neutralize_markup
+else:
+    from posthog.llm.local_context import neutralize_markup
 
 logger = structlog.get_logger(__name__)
 

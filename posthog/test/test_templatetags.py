@@ -19,6 +19,26 @@ class TestTemplateTags(SimpleTestCase):
 
 
 class TestPageJsonScript(SimpleTestCase):
+    def test_compact_context_preserves_text_and_escapes_html(self) -> None:
+        value = {"tags": ["a, b: c", "中文", "</script>&"], "nested": {"ok": True}}
+        html = Template("{{ value|compact_app_context }}").render(Context({"value": value}))
+
+        assert 'id="posthog-app-context"' in html
+        assert html.count("</script>") == 1
+        body = html.split(">", 1)[1].rsplit("</script>", 1)[0]
+        assert '"nested":{"ok":true}' in body
+        assert "<" not in body and ">" not in body and "&" not in body
+        assert json.loads(body) == value
+
+    @patch("posthog.templatetags.posthog_filters.capture_exception")
+    def test_compact_context_preserves_the_encoder_fallback(self, mock_capture) -> None:
+        value = {"bad": {1}, "id": UUID("00000000-0000-4000-8000-000000000001")}
+        html = Template("{{ value|compact_app_context }}").render(Context({"value": value}))
+
+        body = html.split(">", 1)[1].rsplit("</script>", 1)[0]
+        assert json.loads(body) == {"bad": None, "id": str(value["id"])}
+        mock_capture.assert_called_once()
+
     @patch("posthog.templatetags.posthog_filters.capture_exception")
     def test_unserializable_value_renders_null_and_is_reported(self, mock_capture) -> None:
         uuid = UUID("00000000-0000-4000-8000-000000000001")

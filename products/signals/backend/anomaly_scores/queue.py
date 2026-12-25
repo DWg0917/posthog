@@ -54,6 +54,7 @@ from posthog.exceptions import (
 )
 from posthog.interval_specs import interval_spec
 from posthog.models import Team
+from posthog.settings import EE_AVAILABLE
 from posthog.tasks.alerts.utils import NON_TIME_SERIES_DISPLAY_TYPES
 
 from products.alerts.backend.facade.api import enabled_alert_insight_ids
@@ -95,7 +96,8 @@ from products.signals.backend.contracts import ALERT_SCOPE_SOURCE
 from products.signals.backend.models import AnomalyScoringDueInsight, SignalSourceConfig, SignalTeamConfig
 from products.subscriptions.backend.facade.api import insight_ids_with_active_subscriptions
 
-from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, list_limited_team_attributes
+if EE_AVAILABLE:
+    from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, list_limited_team_attributes
 
 logger = structlog.get_logger(__name__)
 
@@ -380,7 +382,11 @@ def eligible_teams(config: AnomalyScoringConfig) -> list[Team]:
     if not enrolled:
         return []
     # Capture drops every event of a project over its event quota, so scoring it wastes the query.
-    limited = set(list_limited_team_attributes(QuotaResource.EVENTS, QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY))
+    limited = (
+        set(list_limited_team_attributes(QuotaResource.EVENTS, QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY))
+        if EE_AVAILABLE
+        else set()
+    )
     return [team for team in Team.objects.filter(id__in=enrolled) if team.api_token not in limited]
 
 

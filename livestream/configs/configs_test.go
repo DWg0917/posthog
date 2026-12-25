@@ -20,6 +20,10 @@ func TestLoadConfig(t *testing.T) {
 			setup: func() {
 				// Values already set in setupTestConfig
 				_ = os.Setenv("LIVESTREAM_JWT_SECRET", "token")
+				t.Setenv("LIVESTREAM_REDIS_USERNAME", "default")
+				t.Setenv("LIVESTREAM_REDIS_PASSWORD", "sample-password")
+				t.Setenv("LIVESTREAM_REDIS_REQUIRED", "true")
+				t.Setenv("LIVESTREAM_REDIS_USE_PUB_SUB", "true")
 				t.Setenv("LIVESTREAM_IS_BEHIND_PROXY", "1")
 				t.Setenv("LIVESTREAM_TRUST_ALL_PROXIES", "True")
 				t.Setenv("LIVESTREAM_TRUSTED_PROXIES", "10.0.0.2/32,2001:db8::1/128")
@@ -64,6 +68,7 @@ func TestLoadConfig(t *testing.T) {
 					MaxLRUEntries: 2_000_000_000,
 				},
 				Redis: RedisConfig{
+					Username: "default", Password: "sample-password", Required: true, UsePubSub: true,
 					FlushIntervalMs:   500,
 					PublishBufferSize: 10000,
 					PublishWorkers:    256,

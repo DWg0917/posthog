@@ -36,6 +36,10 @@ pub struct Config {
     #[envconfig(default = "300")]
     pub idle_timeout_secs: u64,
 
+    /// Discard stale connections after a proxy restart or database promotion.
+    #[envconfig(default = "false")]
+    pub pg_test_before_acquire: bool,
+
     #[envconfig(default = "5000")]
     pub statement_timeout_ms: u64,
 
@@ -241,6 +245,24 @@ impl Config {
             &self.primary_database_url
         } else {
             &self.replica_database_url
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn pg_test_before_acquire_is_opt_in() {
+        for (value, expected) in [(None, false), (Some("false"), false), (Some("true"), true)] {
+            let mut env = HashMap::new();
+            if let Some(setting) = value {
+                env.insert("PG_TEST_BEFORE_ACQUIRE".to_string(), setting.to_string());
+            }
+            let config = Config::init_from_hashmap(&env).expect("valid pool config");
+            assert_eq!(config.pg_test_before_acquire, expected);
         }
     }
 }

@@ -14,6 +14,8 @@ import uuid
 import typing
 import datetime as dt
 
+from django.conf import settings
+
 from posthog.models.team.team import Team
 
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
@@ -24,7 +26,8 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.buffer import 
 from products.warehouse_sources.backend.temporal.data_imports.cdc.naming import CDC_EXTRACTION_WORKFLOW_ID_PREFIX
 from products.warehouse_sources.backend.temporal.data_imports.cdc.target import management_connection_for_source
 
-from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, is_team_limited
+if settings.EE_AVAILABLE:
+    from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, is_team_limited
 
 if typing.TYPE_CHECKING:
     from products.warehouse_sources.backend.temporal.data_imports.cdc.adapters import CDCSourceAdapter
@@ -79,6 +82,8 @@ def blocked_past_buffer_retention(source: ExternalDataSource, now: dt.datetime) 
 
 
 def _team_over_limit(source: ExternalDataSource) -> bool:
+    if not settings.EE_AVAILABLE:
+        return False
     team = Team.objects.only("api_token").get(id=source.team_id)
     return is_team_limited(team.api_token, QuotaResource.ROWS_SYNCED, QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY)
 

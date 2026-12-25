@@ -68,6 +68,31 @@ class TestGetGroupTypesForProject(SimpleTestCase):
         self._client_patcher.stop()
         _clear_cache(self.project_id)
 
+    @parameterized.expand([(True, 5), (False, 300)])
+    def test_project_and_confirmed_empty_cache_windows(self, local: bool, expected_ttl: int) -> None:
+        with (
+            override_settings(SELF_MANAGED_LOCAL_FEATURES=local),
+            patch("posthog.models.group_type_mapping.safe_cache_set") as store,
+            patch(
+                "posthog.models.group_type_mapping._fetch_group_types_via_personhog",
+                side_effect=[[], PERSONHOG_SUCCESS_DATA],
+            ),
+            patch("posthog.models.group_type_mapping._fetch_group_types_for_project_direct", return_value=[]),
+        ):
+            self.assertEqual(get_group_types_for_project(self.project_id), [])
+            store.assert_called_once_with(f"{GROUP_TYPES_CACHE_KEY_PREFIX}{self.project_id}", [], expected_ttl)
+            self.assertFalse(project_has_group_types_authoritatively(self.project_id))
+            store.assert_called_with(
+                f"{GROUP_TYPES_CONFIRMED_EMPTY_CACHE_KEY_PREFIX}{self.project_id}", True, expected_ttl
+            )
+            self.assertEqual(get_group_types_for_project(self.project_id), PERSONHOG_SUCCESS_DATA)
+            store.assert_any_call(
+                f"{GROUP_TYPES_CACHE_KEY_PREFIX}{self.project_id}", PERSONHOG_SUCCESS_DATA, expected_ttl
+            )
+            store.assert_any_call(
+                f"{GROUP_TYPES_STALE_CACHE_KEY_PREFIX}{self.project_id}", PERSONHOG_SUCCESS_DATA, 86400
+            )
+
     @patch("posthog.models.group_type_mapping.GroupTypeMapping.objects")
     @patch("posthog.models.group_type_mapping._fetch_group_types_via_personhog")
     def test_personhog_success_returns_data_and_caches(

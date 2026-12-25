@@ -254,12 +254,15 @@ func TestStreamEventsHandlerDeliversEventsDuringPeriodicAccessCheck(t *testing.T
 		}()
 
 		subscription := <-subChan
-		time.Sleep(30 * time.Second)
+		require.Equal(t, ": connected\n", <-recorder.flushed)
+		time.Sleep(15 * time.Second)
+		require.Equal(t, ": connected\n: heartbeat\n", <-recorder.flushed)
+		time.Sleep(15 * time.Second)
 		<-periodicStarted
+		require.Equal(t, ": connected\n: heartbeat\n: heartbeat\n", <-recorder.flushed)
 
 		subscription.EventChan <- map[string]string{"event": "received"}
-		<-recorder.flushed
-		assert.Contains(t, recorder.Body.String(), `"event":"received"`)
+		assert.Contains(t, <-recorder.flushed, `"event":"received"`)
 		assert.Equal(t, int32(2), calls.Load())
 		assert.Equal(t, int32(1), maxActiveCalls.Load())
 
@@ -734,13 +737,13 @@ func TestStreamEventsHandlerAppliesPropertyRestrictions(t *testing.T) {
 			done <- StreamEventsHandler(e.Logger, subChan, make(chan events.Subscription, 1))(e.NewContext(request, recorder))
 		}()
 		subscription := <-subChan
+		require.Equal(t, ": connected\n", <-recorder.flushed)
 		// The geo event is dropped, so only the stripped event reaches the response.
 		subscription.EventChan <- events.ResponseGeoEvent{Lat: 40.7, Lng: -74.0, CountryCode: "US"}
 		subscription.EventChan <- events.ResponsePostHogEvent{Event: "pageview", Properties: map[string]interface{}{
 			"email": "hidden@example.com", "$browser": "Chrome", "$set": map[string]interface{}{"email": "hidden@example.com"},
 		}}
-		<-recorder.flushed
-		body := recorder.Body.String()
+		body := <-recorder.flushed
 		assert.Contains(t, body, `"$browser":"Chrome"`)
 		assert.NotContains(t, body, "hidden@example.com")
 		assert.NotContains(t, body, `"lat"`)

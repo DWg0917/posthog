@@ -24,6 +24,8 @@ def batch_exports_read_new_events_table(team_id: int, *, export_opted_in: bool =
     A HogQL export follows the switches of the rest of PostHog instead, like any other HogQL query. The persons and
     sessions models read no events table.
     """
+    if settings.SELF_MANAGED_EVENTS_SINGLE_WRITE and not settings.EE_AVAILABLE:
+        return False
     if export_opted_in:
         return True
     team = str(team_id)

@@ -39,6 +39,7 @@ from posthog.exceptions import QuotaLimitExceeded
 from posthog.models.integer_field_bounds import INTEGER_FIELD_MAX, INTEGER_FIELD_MIN
 from posthog.models.user import User
 from posthog.permissions import is_service_auth
+from posthog.platform_admin.runtime import subscription_access
 from posthog.rate_limit import SubscriptionTestDeliveryThrottle
 from posthog.utils import str_to_bool
 
@@ -1147,6 +1148,8 @@ class SubscriptionViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.G
                 status=status.HTTP_409_CONFLICT,
             )
 
+        if not subscription_access(self.organization):
+            raise exceptions.PermissionDenied("Your plan does not include report subscriptions.")
         result = api.start_test_delivery(team_id=self.team_id, subscription_id=subscription.id)
         if result.outcome == contracts.ManualDeliveryOutcome.ALREADY_RUNNING:
             return Response(

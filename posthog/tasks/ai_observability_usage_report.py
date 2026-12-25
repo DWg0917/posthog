@@ -2,6 +2,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from django.conf import settings
+
 import structlog
 from cachetools import cached
 from celery import Task, shared_task
@@ -1222,6 +1224,9 @@ def capture_ai_observability_report(
         report_dict: The usage report data
         at_date: ISO format timestamp for the report
     """
+    if settings.SELF_MANAGED_LOCAL_FEATURES and not settings.EE_AVAILABLE:
+        return
+
     if not organization_id:
         raise ValueError("organization_id must be provided")
 
@@ -1286,6 +1291,9 @@ def send_ai_observability_usage_reports(
         at: ISO format date to run the report for (defaults to previous day)
         organization_ids: Optional list of specific organization IDs to report on
     """
+    if settings.SELF_MANAGED_LOCAL_FEATURES and not settings.EE_AVAILABLE:
+        return
+
     import posthoganalytics
 
     # Check if reports are disabled

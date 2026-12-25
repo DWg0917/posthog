@@ -19,6 +19,8 @@ from posthog.clickhouse.client.connection import (
     default_client,
     get_clickhouse_creds,
 )
+from posthog.clickhouse.client.migration_tools import check_self_managed_signal_layout
+from posthog.clickhouse.self_managed_events import event_migration_plan
 from posthog.settings import CLICKHOUSE_DATABASE, CLICKHOUSE_HTTP_URL
 from posthog.settings.data_stores import CLICKHOUSE_MIGRATIONS_CLUSTER
 
@@ -67,11 +69,13 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         self.migrate(CLICKHOUSE_HTTP_URL, options)
 
+    @event_migration_plan()
     def migrate(self, host, options):
         creds = get_clickhouse_creds(ClickHouseUser.MIGRATIONS)
 
         # Infi only creates the DB in one node, but not the rest. Create it before running migrations.
         self._create_database_if_not_exists(CLICKHOUSE_DATABASE, CLICKHOUSE_MIGRATIONS_CLUSTER, creds)
+        check_self_managed_signal_layout(complete=False)
         self._create_migration_tracking_tables_if_not_exist(CLICKHOUSE_DATABASE, CLICKHOUSE_MIGRATIONS_CLUSTER, creds)
         database = Database(
             CLICKHOUSE_DATABASE,
@@ -105,6 +109,8 @@ class Command(BaseCommand):
                 last = max(applied)
                 print(f"\nClickhouse most recent applied migration: {last}")
             if len(migrations) == 0:
+                if options["check"] and options["upto"] == 99_999:
+                    check_self_managed_signal_layout(complete=True)
                 print("Clickhouse migrations up to date!")
             elif options["check"]:
                 exit(1)
@@ -126,6 +132,8 @@ class Command(BaseCommand):
             if pending:
                 # infi checks `up_to` only after applying a migration, so it gets the last one to apply.
                 database.migrate(MIGRATIONS_PACKAGE_NAME, int(pending[-1][:4]), replicated=True)
+            if options["upto"] == 99_999:
+                check_self_managed_signal_layout(complete=True)
             print("✅ Migration successful")
 
     def get_migrations(self, database, upto):
@@ -143,13 +151,17 @@ class Command(BaseCommand):
         # The apply path reads this before infi's migrate runs, so on a fresh database the tracking tables don't exist yet.
         return database._get_applied_migrations_and_create_tables(MIGRATIONS_PACKAGE_NAME, replicated=True)
 
+    @staticmethod
+    def _cluster_bootstrap_required() -> bool:
+        return settings.MULTINODE_CLICKHOUSE or (settings.SELF_MANAGED_CLICKHOUSE_CLUSTER and not settings.EE_AVAILABLE)
+
     def _create_database_if_not_exists(self, database: str, cluster: str, creds: ClickHouseCredentials) -> None:
         # MULTINODE_CLICKHOUSE: infi.clickhouse_orm creates the Distributed
         # migration-tracking table across the migrations cluster before the
         # first migration runs, so the database has to exist on every node up
         # front — otherwise the CREATE TABLE fans out to satellites that have
         # no `posthog` database yet and fails with UNKNOWN_DATABASE.
-        if settings.TEST or settings.E2E_TESTING or settings.MULTINODE_CLICKHOUSE:
+        if settings.TEST or settings.E2E_TESTING or self._cluster_bootstrap_required():
             with default_client(user=creds.user, password=creds.read_password()) as client:
                 client.execute(
                     f"CREATE DATABASE IF NOT EXISTS {database} ON CLUSTER {cluster}",
@@ -158,7 +170,7 @@ class Command(BaseCommand):
     def _create_migration_tracking_tables_if_not_exist(
         self, database: str, cluster: str, creds: ClickHouseCredentials
     ) -> None:
-        # MULTINODE_CLICKHOUSE only: infi.clickhouse_orm's auto-create path
+        # On a cluster, infi.clickhouse_orm's auto-create path
         # issues `CREATE TABLE` without `ON CLUSTER`, so the underlying
         # ReplicatedMergeTree only lands on the migrations host. With a real
         # multi-node `posthog_migrations` cluster, the Distributed tracking
@@ -171,7 +183,7 @@ class Command(BaseCommand):
         # the ZK path mirror `infi.clickhouse_orm.migrations.MigrationHistory`
         # / `MigrationHistoryReplicated`. If `infi` ever changes those, this
         # pre-create will silently diverge — keep the two in sync.
-        if not settings.MULTINODE_CLICKHOUSE:
+        if not self._cluster_bootstrap_required():
             return
         with default_client(user=creds.user, password=creds.read_password()) as client:
             client.execute(
@@ -191,6 +203,11 @@ class Command(BaseCommand):
                 SETTINGS index_granularity = 8192
                 """
             )
+            history_cluster = (
+                settings.CLICKHOUSE_SINGLE_SHARD_CLUSTER
+                if settings.SELF_MANAGED_CLICKHOUSE_CLUSTER and not settings.EE_AVAILABLE
+                else cluster
+            )
             client.execute(
                 f"""
                 CREATE TABLE IF NOT EXISTS {database}.infi_clickhouse_orm_migrations_distributed
@@ -199,6 +216,6 @@ class Command(BaseCommand):
                     module_name String,
                     applied Date
                 )
-                ENGINE = Distributed({cluster}, {database}, infi_clickhouse_orm_migrations, rand())
+                ENGINE = Distributed({history_cluster}, {database}, infi_clickhouse_orm_migrations, rand())
                 """
             )

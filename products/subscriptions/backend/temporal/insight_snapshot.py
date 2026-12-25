@@ -28,13 +28,31 @@ from posthog.models.utils import strip_null_bytes
 from posthog.query_creator_access import CreatorLeftOrganizationError, assert_creator_can_run
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
+from products.dashboards.backend.facade import api as dashboards_api
 from products.dashboards.backend.facade.contracts import DashboardInsightTileSummary, DashboardSummary
+from products.product_analytics.backend.facade.api import insights_including_soft_deleted_for_team
 from products.product_analytics.backend.facade.models import Insight
 from products.subscriptions.backend.models.subscription import Subscription
 from products.subscriptions.backend.temporal.results_summarizer import is_time_series_query
 from products.subscriptions.backend.temporal.types import MISSING_QUERY_ERROR_TYPE, safe_error_message
 
 logger = structlog.get_logger(__name__)
+
+
+def insight_tiles_in_layout_order(
+    *, team_id: int, dashboard_id: int
+) -> list[tuple[DashboardInsightTileSummary | None, Insight]]:
+    tiles = sorted(
+        dashboards_api.insight_tiles(dashboard_id=dashboard_id),
+        key=lambda tile: (tile.layouts.get("sm", {}).get("y", 100), tile.layouts.get("sm", {}).get("x", 100)),
+    )
+    insights = {
+        insight.id: insight
+        for insight in insights_including_soft_deleted_for_team(
+            team_id=team_id, insight_ids=[tile.insight_id for tile in tiles]
+        )
+    }
+    return [(tile, insights[tile.insight_id]) for tile in tiles if tile.insight_id in insights]
 
 
 def _json_safe_value(val: Any) -> Any:

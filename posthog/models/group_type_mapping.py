@@ -27,10 +27,10 @@ from posthog.utils import capture_exception_throttled, get_safe_cache, safe_cach
 
 logger = structlog.get_logger(__name__)
 
-GROUP_TYPES_CACHE_TTL = 60 * 5  # 5 minutes
+GROUP_TYPES_CACHE_TTL = 60 * 5
+LOCAL_GROUP_TYPES_CACHE_TTL = 5
 GROUP_TYPES_STALE_CACHE_TTL = 60 * 60 * 24  # 24 hours — last-known-good fallback during outages
 GROUP_TYPES_NEGATIVE_CACHE_TTL = 30  # seconds — short so we detect DB recovery quickly
-GROUP_TYPES_CONFIRMED_EMPTY_CACHE_TTL = 60 * 5  # 5 minutes — bounds the corruption window if invalidation is missed
 GROUP_TYPES_CACHE_KEY_PREFIX = "group_types_for_project_"
 GROUP_TYPES_STALE_CACHE_KEY_PREFIX = "group_types_for_project_stale_"
 GROUP_TYPES_CONFIRMED_EMPTY_CACHE_KEY_PREFIX = "group_types_for_project_confirmed_empty_"
@@ -175,6 +175,11 @@ class GroupTypeMapping(RootTeamMixin, models.Model):
         super().save(*args, **kwargs)
 
 
+def _mapping_cache_ttl() -> int:
+    # Ingestion inserts group types outside Django. Refresh both empty and populated mappings after those inserts.
+    return LOCAL_GROUP_TYPES_CACHE_TTL if settings.SELF_MANAGED_LOCAL_FEATURES else GROUP_TYPES_CACHE_TTL
+
+
 def invalidate_group_types_cache(project_id: int) -> None:
     safe_cache_delete(f"{GROUP_TYPES_CACHE_KEY_PREFIX}{project_id}")
     safe_cache_delete(f"{GROUP_TYPES_STALE_CACHE_KEY_PREFIX}{project_id}")
@@ -228,7 +233,7 @@ def get_group_types_for_project(project_id: int, *, caller_tag: str | None = Non
         safe_cache_set(cache_key, [], GROUP_TYPES_NEGATIVE_CACHE_TTL)
         return []
 
-    safe_cache_set(cache_key, result, GROUP_TYPES_CACHE_TTL)
+    safe_cache_set(cache_key, result, _mapping_cache_ttl())
     _write_project_stale_if_non_empty(project_id, result)
     return result
 
@@ -449,9 +454,7 @@ def _reconfirm_emptied_projects_against_primary(
             )
         else:
             safe_cache_delete(f"{GROUP_TYPES_STALE_CACHE_KEY_PREFIX}{pid}")
-            safe_cache_set(
-                f"{GROUP_TYPES_CONFIRMED_EMPTY_CACHE_KEY_PREFIX}{pid}", True, GROUP_TYPES_CONFIRMED_EMPTY_CACHE_TTL
-            )
+            safe_cache_set(f"{GROUP_TYPES_CONFIRMED_EMPTY_CACHE_KEY_PREFIX}{pid}", True, _mapping_cache_ttl())
             GROUP_TYPES_REPLICA_EMPTY_DISCREPANCIES.labels(
                 operation="get_group_types_for_projects", outcome="confirmed_empty"
             ).inc()
@@ -551,7 +554,7 @@ def project_has_group_types_authoritatively(project_id: int) -> bool:
         return True
 
     if not has_group_types:
-        safe_cache_set(confirmed_empty_key, True, GROUP_TYPES_CONFIRMED_EMPTY_CACHE_TTL)
+        safe_cache_set(confirmed_empty_key, True, _mapping_cache_ttl())
     return has_group_types
 
 

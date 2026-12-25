@@ -29,6 +29,7 @@ import {
 import type { OrganizationType, UserType } from '../../../../frontend/src/types'
 import { runSubscriptionTestDelivery } from '../components/Subscriptions/runSubscriptionTestDelivery'
 import { toggleSubscriptionEnabled } from '../components/Subscriptions/toggleSubscriptionEnabled'
+import { canRunAiReports } from '../components/Subscriptions/utils'
 import type { SubscriptionApi } from '../generated/api.schemas'
 import { newSubscriptionTargetLogic } from './newSubscriptionTargetLogic'
 import type { NewSubscriptionTarget } from './newSubscriptionTargetLogic'
@@ -530,8 +531,6 @@ export const subscriptionsSceneLogic = kea<subscriptionsSceneLogicType>([
         ],
     })),
     selectors({
-        // Mirrors the gate the form applies (getAiSubscriptionGate): a self-hosted instance cannot
-        // run AI reports, so it must not offer them either.
         aiSubscriptionsAvailable: [
             (s) => [s.featureFlags, s.receivedFeatureFlags, s.currentOrganization, s.preflight],
             (
@@ -540,10 +539,13 @@ export const subscriptionsSceneLogic = kea<subscriptionsSceneLogicType>([
                 currentOrganization: OrganizationType | null,
                 preflight: PreflightStatus | null
             ) =>
-                receivedFeatureFlags &&
-                Boolean(featureFlags[FEATURE_FLAGS.SUBSCRIPTION_AI_PROMPT]) &&
-                Boolean(currentOrganization?.is_ai_data_processing_approved) &&
-                Boolean(preflight?.cloud || preflight?.is_debug),
+                canRunAiReports({
+                    aiFlagEnabled: receivedFeatureFlags && Boolean(featureFlags[FEATURE_FLAGS.SUBSCRIPTION_AI_PROMPT]),
+                    aiConsentApproved: Boolean(currentOrganization?.is_ai_data_processing_approved),
+                    selfManagedProvider: preflight?.self_managed_ai_provider,
+                    isCloud: Boolean(preflight?.cloud),
+                    isDebug: Boolean(preflight?.is_debug),
+                }),
         ],
         subscriptions: [
             (s) => [s.subscriptionsResponse],

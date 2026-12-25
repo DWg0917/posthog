@@ -53,7 +53,7 @@ from rest_framework import serializers
 from rest_framework.request import Request
 from rest_framework.utils.encoders import JSONEncoder
 
-from posthog.cloud_utils import get_cached_instance_license, is_cloud
+from posthog.cloud_utils import get_cached_instance_license, is_cloud, uses_local_access, uses_local_xaa
 from posthog.constants import POSTHOG_JS_CLOUD_HOST, POSTHOG_JS_CLOUD_TOKEN, AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.exceptions import RequestParsingError, UnspecifiedCompressionFallbackParsingError
@@ -63,7 +63,7 @@ from posthog.metrics import KLUDGES_COUNTER
 from posthog.redis import get_celery_broker_client, get_client
 from posthog.run_mode import run_mode
 from posthog.security.url_validation import has_ambiguous_authority
-from posthog.stable_chunks import stable_chunks_for_request
+from posthog.stable_chunks import STABLE_CHUNKS_PARAM, stable_chunks_for_request
 
 from products.feature_flags.backend.persisted_flags import get_dynamic_persisted_feature_flags
 
@@ -644,6 +644,10 @@ def get_context_for_template(
 
 def get_persisted_feature_flags_for_app_context() -> list[str]:
     static_keys = list(settings.PERSISTED_FEATURE_FLAGS)
+    if uses_local_access():
+        static_keys.extend(("event-definitions-bulk-hide", "tag-management", "definition-usage-section"))
+    if uses_local_xaa():
+        static_keys.append("xaa-authentication")
     non_cloud = not is_cloud()
     if non_cloud and settings.WAREHOUSE_PERSON_PROPERTIES_ENABLED_SELF_HOSTED:
         static_keys = [*static_keys, *settings.WAREHOUSE_PERSON_PROPERTIES_PERSISTED_FEATURE_FLAGS]
@@ -818,9 +822,19 @@ def _build_template_context(
         stable_chunks = stable_chunks_for_request(request)
         if stable_chunks:
             context["stable_chunks"] = True
-            context["stable_chunks_importmap"] = stable_chunks.import_map_json(
-                context["js_url"], logged_out=not is_authenticated
-            )
+            if (
+                stable_chunks.import_map_script
+                and is_authenticated
+                and uses_local_access()
+                and not context["js_url"]
+                and re.fullmatch(r"/project/[0-9]+/home/?", request.path_info)
+                and request.GET.get(STABLE_CHUNKS_PARAM) != "inline"
+            ):
+                context["stable_chunks_importmap_script"] = stable_chunks.import_map_script
+            else:
+                context["stable_chunks_importmap"] = stable_chunks.import_map_json(
+                    context["js_url"], logged_out=not is_authenticated
+                )
             context["preload_js_urls"] = stable_chunks.preload_urls(is_authenticated)
             if stable_chunks.eager_css_urls:
                 # The stable page links its split stylesheets and loads the full one only as a fallback.
@@ -886,7 +900,9 @@ def defers_user_app_context(request: HttpRequest) -> bool:
     Whether the app page leaves out the user's data. The page then fetches it from `app_context` while its JS loads.
     `?deferred_app_context=0` keeps the data in the page: the app reloads with it when that fetch fails.
     """
-    return request.GET.get(DEFERRED_APP_CONTEXT_PARAM) != "0"
+    # Private deployments share web capacity with asset requests. Inline the context on the first
+    # load instead of competing for a second connection and reloading the page on timeout.
+    return not uses_local_access() and request.GET.get(DEFERRED_APP_CONTEXT_PARAM) != "0"
 
 
 def feature_flag_bootstrap(user: "User", current_user: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -995,6 +1011,14 @@ def add_user_app_context(
         )
 
     if user.team:
+        if uses_local_access() and user_access_control.is_organization_admin:
+            from posthog.platform_admin.runtime import enabled as platform_enabled
+
+            if platform_enabled():
+                from posthog.platform_admin.access import billing_context
+
+                posthog_app_context["self_managed_billing"] = billing_context(request, str(user.team.organization_id))
+
         with tracer.start_as_current_span("template.team_serializer"):
             team_serialized = TeamSerializer(
                 user.team,
@@ -1822,6 +1846,7 @@ def get_can_create_org(user: Union["AbstractBaseUser", "AnonymousUser"]) -> bool
     - if running end-to-end tests
     - if there's no organization yet
     - if DEBUG is True
+    - for signed-in people when local access and MULTI_ORG_ENABLED are enabled
     - if an appropriate license is active and MULTI_ORG_ENABLED is True
     """
     from posthog.models.organization import Organization
@@ -1836,6 +1861,8 @@ def get_can_create_org(user: Union["AbstractBaseUser", "AnonymousUser"]) -> bool
         return True
 
     if settings.MULTI_ORG_ENABLED:
+        if uses_local_access():
+            return bool(user.is_authenticated and user.is_active and getattr(user, "is_human", False))
         license = get_cached_instance_license()
         if license is not None and AvailableFeature.ZAPIER in license.available_features:
             return True
@@ -1860,9 +1887,9 @@ def get_instance_available_sso_providers() -> dict[str, bool]:
     }
 
     # Get license information
-    bypass_license: bool = is_cloud() or settings.DEMO
+    instance_sso = is_cloud() or settings.DEMO or uses_local_access()
     license = None
-    if not bypass_license:
+    if not instance_sso:
         try:
             from ee.models.license import License
         except ImportError:
@@ -1875,7 +1902,7 @@ def get_instance_available_sso_providers() -> dict[str, bool]:
         "SOCIAL_AUTH_GOOGLE_OAUTH2_SECRET",
         None,
     ):
-        if bypass_license or (license is not None and AvailableFeature.SOCIAL_SSO in license.available_features):
+        if instance_sso or (license is not None and AvailableFeature.SOCIAL_SSO in license.available_features):
             output["google-oauth2"] = True
         else:
             logger.warning("You have Google login set up, but not the required license!")

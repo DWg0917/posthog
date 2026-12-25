@@ -1,15 +1,34 @@
-"""Transform a Harmonic company response into the enrichment field registry.
-
-Tag/YC/safe-cast heuristics are shared with the Salesforce enrichment transforms in
-ee/billing/salesforce_enrichment/enrichment.py and imported from there rather than copied.
-"""
+"""Transform a Harmonic company response into the enrichment field registry."""
 
 from typing import Any, Optional
 
 from products.growth.backend.enrichment.countries import country_name_to_iso_code
 from products.growth.backend.enrichment.fields import EnrichmentFields
 
-from ee.billing.salesforce_enrichment.enrichment import _extract_primary_tag, _is_yc_funded, _safe_dict, _safe_list
+
+def _safe_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _safe_list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _extract_primary_tag(tags: list[Any], tags_v2: list[Any]) -> str | None:
+    for group, category in ((tags, "INDUSTRY"), (tags_v2, "MARKET_VERTICAL")):
+        values = [tag for tag in group if isinstance(tag, dict) and tag.get("type") == category]
+        for tag in sorted(values, key=lambda entry: entry.get("isPrimaryTag") is not True):
+            value = tag.get("displayValue")
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
+def _is_yc_funded(investors: Any) -> bool:
+    return any(
+        isinstance(name := _safe_dict(investor).get("name"), str) and name.strip().casefold() == "y combinator"
+        for investor in _safe_list(investors)
+    )
 
 
 def _latest_metric(traction: dict[str, Any], metric: str) -> Optional[int]:

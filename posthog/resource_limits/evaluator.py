@@ -1,8 +1,9 @@
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
+from posthog.cloud_utils import uses_local_access
 from posthog.event_usage import report_user_action
-from posthog.resource_limits.registry import get_definition
+from posthog.resource_limits.registry import LimitKey, get_definition
 
 if TYPE_CHECKING:
     from posthog.models.organization import Organization
@@ -15,12 +16,14 @@ def get_limit(*, team: "Team", key: str) -> int | None:
 
 
 def get_organization_limit(*, organization: "Organization", key: str) -> int | None:
-    """Resolve a tiered limit for an organization, falling back to ``default``.
+    """Resolve an organization's limit, with no plan cap for local AI summaries.
 
     For limits with ``by_plan_tier`` set, returns the value matching the
     organization's plan tier from ``Organization.get_plan_tier()``. For
     limits without tier overrides, returns ``default`` unchanged.
     """
+    if key == LimitKey.MAX_ACTIVE_AI_SUMMARIES_PER_ORG and uses_local_access():
+        return None
     definition = get_definition(key)
     if definition.by_plan_tier is None:
         return definition.default

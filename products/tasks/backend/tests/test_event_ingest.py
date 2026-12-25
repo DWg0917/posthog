@@ -44,11 +44,10 @@ from products.tasks.backend.logic.stream.redis_stream import (
     get_task_run_stream_sequence_key,
     reset_task_run_stream,
 )
+from products.tasks.backend.logic.stream.turn_events import PI_RUNTIME_ERROR_MESSAGE
 from products.tasks.backend.models import Task, TaskRun
 from products.tasks.backend.redis import get_tasks_stream_redis_sync
 from products.tasks.backend.tests.test_api import TEST_RSA_PRIVATE_KEY
-
-from ee.hogai.sandbox import PI_RUNTIME_ERROR_MESSAGE
 
 SKIP_COUNTER_SAMPLE = "posthog_tasks_task_run_stream_write_skipped_total"
 PROCESS_KILLED_COUNTER_SAMPLE = "posthog_tasks_sandbox_process_killed_notifications_total"

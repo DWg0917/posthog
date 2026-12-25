@@ -331,6 +331,27 @@ describe('subscriptionsSceneLogic', () => {
             targetLogic.unmount()
         })
 
+        it.each([
+            ['Qwen', true, true],
+            ['DeepSeek', false, false],
+            [null, true, false],
+        ] as const)('checks provider %s with approval %s', async (provider, approved, available) => {
+            await expectLogic(logic).toDispatchActions(['loadSubscriptionsSuccess'])
+            featureFlagLogic.actions.setFeatureFlags([], {})
+            preflightLogic.actions.loadPreflightSuccess({
+                ...(preflightJson as unknown as PreflightStatus),
+                self_managed_ai_provider: provider,
+                cloud: false,
+                is_debug: false,
+            })
+            organizationLogic.actions.loadCurrentOrganizationSuccess({
+                ...MOCK_DEFAULT_ORGANIZATION,
+                is_ai_data_processing_approved: approved,
+            })
+
+            expect(logic.values.aiSubscriptionsAvailable).toBe(available)
+        })
+
         it('keeps the chooser for an AI deep link on a self-hosted instance', async () => {
             await expectLogic(logic).toDispatchActions(['loadSubscriptionsSuccess'])
             organizationLogic.actions.loadCurrentOrganizationSuccess({

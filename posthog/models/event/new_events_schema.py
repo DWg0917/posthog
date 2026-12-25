@@ -150,6 +150,8 @@ def project_moved_to_new_events_table(team_id: int | None) -> bool:
 
     Callers that pass no project, such as usage reports, follow CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA alone.
     """
+    if settings.SELF_MANAGED_EVENTS_SINGLE_WRITE and not settings.EE_AVAILABLE:
+        return False
     if get_instance_setting("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA"):
         return True
     if team_id is None:
@@ -168,6 +170,8 @@ def project_may_calculate_on_whole_properties(team_id: int | None) -> bool:
 def can_move_any_project_to_new_events_table() -> bool:
     """Whether project_moved_to_new_events_table can be true for any project. When it is false, a caller can skip a
     check of each project."""
+    if settings.SELF_MANAGED_EVENTS_SINGLE_WRITE and not settings.EE_AVAILABLE:
+        return False
     return (
         is_cloud()
         or bool(get_instance_setting("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA"))
@@ -182,12 +186,16 @@ def project_opted_in_to_new_events_table(team: "Team") -> bool:
     readers that write their own SQL. Only true counts: a project cannot choose the legacy table. It counts only
     while the new-events-table-self-serve feature flag is on for the project.
     """
+    if settings.SELF_MANAGED_EVENTS_SINGLE_WRITE and not settings.EE_AVAILABLE:
+        return False
     stored = team.modifiers if isinstance(team.modifiers, dict) else {}
     return stored.get("useNewEventsSchema") is True and _flag_enabled_for_project(EVENTS_TABLE_SELF_SERVE_FLAG, team.pk)
 
 
 def events_table_override(modifiers: "HogQLQueryModifiers | None") -> bool | None:
     """The table chosen for one query or one staff browser, or None when neither chose one."""
+    if settings.SELF_MANAGED_EVENTS_SINGLE_WRITE and not settings.EE_AVAILABLE:
+        return False
     if modifiers is not None and modifiers.useNewEventsSchema is not None:
         return modifiers.useNewEventsSchema
     route = get_events_route()

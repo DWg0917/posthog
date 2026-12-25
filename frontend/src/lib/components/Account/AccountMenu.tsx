@@ -183,7 +183,7 @@ export function AccountMenu({ trigger, ...props }: AccountMenuProps): JSX.Elemen
                             </div>
                         </Link>
                     </DropdownMenuItem>
-                    {isCloudOrDev && billingEntryUrl ? (
+                    {(isCloudOrDev || preflight?.self_managed_billing) && billingEntryUrl ? (
                         <DropdownMenuItem asChild>
                             <Link
                                 to={billingEntryUrl}

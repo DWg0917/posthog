@@ -164,6 +164,28 @@ describe('settingsSearch', () => {
         [true, true, true],
         [false, true, false],
         [true, false, false],
+    ])('self-managed billing enabled=%s access=%s visible=%s', (enabled, access, visible) => {
+        const sections = visibleSettingsSections(SETTINGS_MAP, {
+            featureFlags: {},
+            isCloudOrDev: false,
+            realm: null,
+            currentOrganization: MOCK_DEFAULT_ORGANIZATION,
+            currentTeam: MOCK_DEFAULT_TEAM,
+            hasOrganizationIntegrations: false,
+            billingEntryUrl: access ? '/organization/billing' : null,
+            selfManagedBilling: enabled,
+            isAdminOrOwner: access,
+            isStaff: false,
+        })
+
+        expect(sections.some((section) => section.id === 'organization-billing')).toBe(visible)
+        expect(sections.some((section) => section.hideSelfHost && section.id !== 'organization-billing')).toBe(false)
+    })
+
+    test.each([
+        [true, true, true],
+        [false, true, false],
+        [true, false, false],
     ])('service accounts flag=%s admin=%s is visible in navigation and search: %s', (enabled, admin, visible) => {
         const gates = {
             featureFlags: { [FEATURE_FLAGS.SERVICE_ACCOUNTS]: enabled },

@@ -1,5 +1,5 @@
 from posthog.api.routing import RouterRegistry
-from posthog.settings import EE_AVAILABLE
+from posthog.settings import EE_AVAILABLE, SELF_MANAGED_LOCAL_FEATURES
 
 from products.customer_analytics.backend.presentation.views import urls as external_api_urls
 from products.customer_analytics.backend.presentation.views.account_persons_query import AccountPersonsViewSet
@@ -155,10 +155,9 @@ def register_routes(routers: RouterRegistry) -> None:
         "project_workflow_customer_tasks",
         ["team_id"],
     )
-    # Usage metrics keep the URL they had under the groups API, so they stay EE-only like it.
     # Products cannot nest onto another product's router, so the group type segment is spelled
     # out here with the `parent_lookup_` name the nested router would have given it.
-    if EE_AVAILABLE:
+    if EE_AVAILABLE or SELF_MANAGED_LOCAL_FEATURES:
         routers.projects.register(
             r"groups_types/(?P<parent_lookup_group_type_index>[^/.]+)/metrics",
             GroupUsageMetricViewSet,

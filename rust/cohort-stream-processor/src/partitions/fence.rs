@@ -96,6 +96,10 @@ impl CommitLedger {
         std::iter::once(&self.events).chain(&self.followers)
     }
 
+    fn has_commits(&self) -> bool {
+        self.stamps().next().is_some()
+    }
+
     fn stamps(&self) -> impl Iterator<Item = (&InputTopic, u16, &Stamp)> {
         self.inputs().flat_map(|input| {
             input
@@ -271,6 +275,7 @@ pub enum FenceError {
 pub struct AdmittedSplit {
     claim: SplitClaim,
     source: StoreSource,
+    has_commits: bool,
     stamp: CommitStamp,
 }
 
@@ -324,10 +329,12 @@ impl AdmittedSplit {
             .partitions()
             .chain(parent_now.iter().flat_map(PartitionOwnership::partitions))
             .collect();
-        let source = groups.ledger(&partitions)?.admit(&claim)?;
+        let ledger = groups.ledger(&partitions)?;
+        let source = ledger.admit(&claim)?;
         Ok(Self {
             claim,
             source,
+            has_commits: ledger.has_commits(),
             stamp: CommitStamp::new(claim.ownership()),
         })
     }
@@ -339,6 +346,10 @@ impl AdmittedSplit {
     /// The split the fence admitted, with its place in a reshard.
     pub fn split_claim(&self) -> SplitClaim {
         self.claim
+    }
+
+    pub fn has_commits(&self) -> bool {
+        self.has_commits
     }
 
     pub fn source(&self) -> StoreSource {
@@ -492,6 +503,16 @@ mod tests {
 
     fn by(pods: u16, ordinal: u16) -> Option<Stamp> {
         Some(Stamp::Split(split(pods, ordinal)))
+    }
+
+    #[test]
+    fn any_committed_input_prevents_a_fresh_boot_after_coordination_loss() {
+        let empty = || commits(EVENTS, [None, None, None, None]);
+        assert!(!CommitLedger::new(empty(), vec![]).has_commits());
+        let prior = commits(EVENTS, [None, by(1, 0), None, None]);
+        assert!(CommitLedger::new(prior, vec![]).has_commits());
+        let follower = commits("merges", [None, None, Some(Stamp::Unstamped), None]);
+        assert!(CommitLedger::new(empty(), vec![follower]).has_commits());
     }
 
     #[test]

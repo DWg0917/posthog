@@ -6,12 +6,17 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from posthog.settings import EE_AVAILABLE
+
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.models.replay_scanner import ScannerModel
 from products.replay_vision.backend.queries.visited_paths import VisitedPath
 from products.replay_vision.backend.scanner_query import combines_with_and
 
-from ee.hogai.utils.untrusted import as_untrusted_data
+if EE_AVAILABLE:
+    from ee.hogai.utils.untrusted import as_untrusted_data
+else:
+    from posthog.llm.local_context import as_untrusted_data
 
 from . import goal_matching, team_context
 

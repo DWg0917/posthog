@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { runInNewContext } from 'node:vm'
 
 import { loggedOutSpecifiers, planStableChunks, shiftMappingsForPrelude, stableFileName } from './stableChunkNames.mjs'
 
@@ -153,6 +154,8 @@ describe('planStableChunks', () => {
     describe('writeStableChunks', () => {
         interface Written {
             files: Record<string, string>
+            importMapScript: string
+            bootTemplate: string
             stableFileOf: (outputPath: string) => string
         }
 
@@ -161,11 +164,11 @@ describe('planStableChunks', () => {
             absWorkingDir: string,
             outputs: Record<string, object>,
             preludes: Record<string, string>
-        ): any {
+        ): string {
             const script = `
                 const { writeStableChunks } = await import(${JSON.stringify(path.join(__dirname, 'stableChunkNames.mjs'))})
                 const [absWorkingDir, outputs, preludes] = JSON.parse(process.argv[1])
-                const { manifest } = await writeStableChunks({
+                const { renderBootScript } = await writeStableChunks({
                     absWorkingDir,
                     outputs,
                     chunks: {},
@@ -174,7 +177,7 @@ describe('planStableChunks', () => {
                     preludes: new Map(Object.entries(preludes).map(([file, prelude]) => [file, () => prelude])),
                     target: 'es2020',
                 })
-                process.stdout.write(JSON.stringify(manifest))
+                process.stdout.write(renderBootScript('window.count += 1'))
             `
             const result = spawnSync(
                 'node',
@@ -184,7 +187,7 @@ describe('planStableChunks', () => {
             if (result.status !== 0) {
                 throw new Error(result.stderr)
             }
-            return JSON.parse(result.stdout)
+            return result.stdout
         }
 
         function write(
@@ -200,7 +203,8 @@ describe('planStableChunks', () => {
                     writeFileSync(path.join(absWorkingDir, outputPath), source)
                 }
 
-                const manifest = runWriter(absWorkingDir, outputs, preludes)
+                const bootTemplate = runWriter(absWorkingDir, outputs, preludes)
+                const manifest = JSON.parse(readFileSync(path.join(distDir, 'stable-chunks-manifest.json'), 'utf8'))
 
                 const files = Object.fromEntries(
                     readdirSync(distDir).map((file) => [file, readFileSync(path.join(distDir, file), 'utf8')])
@@ -208,7 +212,7 @@ describe('planStableChunks', () => {
                 const { plan: written } = planStableChunks(outputs, (outputPath: string) => sources[outputPath])
                 const stableFileOf = (outputPath: string): string =>
                     manifest.imports[`@c/${written.get(outputPath)!.identity}`].replace(/^static\//, '')
-                return { files, stableFileOf }
+                return { files, stableFileOf, importMapScript: manifest.importMapScript, bootTemplate }
             } finally {
                 rmSync(absWorkingDir, { recursive: true, force: true })
             }
@@ -229,6 +233,49 @@ describe('planStableChunks', () => {
             expect(after.stableFileOf('dist/chunk-BBBB2222.js')).toBe(libraryFile)
             expect(after.stableFileOf('dist/Scene-AAAA1111.js')).not.toBe(before.stableFileOf('dist/Scene-AAAA1111.js'))
             expect(before.files[libraryFile]).not.toContain('someLongLibraryName')
+            expect(after.importMapScript).not.toBe(before.importMapScript)
+        })
+
+        it('retries inline on the same project if the external bootstrap never ran', () => {
+            const { bootTemplate } = write(OUTPUTS, entry('export const a=1'))
+            const [cached, inline] = bootTemplate
+                .replace('{% if stable_chunks_importmap_script %}', '')
+                .replace('{% endif %}', '')
+                .split('{% else %}')
+            const location = { href: 'https://example.com/project/2/home?q=words#start', replace: jest.fn() }
+            const browser = { location, count: 0 }
+
+            runInNewContext(cached, { window: browser, URL })
+            expect(location.replace).toHaveBeenCalledWith(
+                'https://example.com/project/2/home?q=words&stable_chunks=inline#start'
+            )
+            runInNewContext(inline, { window: browser })
+            expect(browser.count).toBe(1)
+            expect(location.replace).toHaveBeenCalledTimes(1)
+        })
+
+        it('registers a same-origin map for all chunks using the page nonce', () => {
+            const { files, importMapScript, stableFileOf } = write(OUTPUTS, entry('export const a=1'))
+            const page = document.implementation.createHTMLDocument()
+            const loader = page.createElement('script')
+            loader.nonce = 'page-nonce'
+            Object.defineProperty(page, 'currentScript', { value: loader })
+
+            const browser = { count: 0, ESBUILD_BOOT: jest.fn() }
+            runInNewContext(files[importMapScript], { document: page, window: browser })
+
+            expect(browser.count).toBe(0)
+            browser.ESBUILD_BOOT()
+            expect(browser.count).toBe(1)
+
+            const map = page.head.querySelector<HTMLScriptElement>('script[type="importmap"]')!
+            expect(map.nonce).toBe(loader.nonce)
+            const urls = JSON.parse(map.textContent!).imports
+            expect(Object.values(urls).sort()).toEqual(
+                Object.keys(OUTPUTS)
+                    .map((file) => `/static/${stableFileOf(file)}`)
+                    .sort()
+            )
         })
 
         // The prelude becomes part of the bytes a chunk's stable name hashes, so adding one must

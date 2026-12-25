@@ -12,7 +12,6 @@ from posthog.scopes.catalog import APIScopeObject
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.access_control.backend.facade.user_access_control import (
-    EE_AVAILABLE,
     NO_ACCESS_LEVEL,
     RESOURCE_INHERITANCE_MAP,
     RESOURCES_WITHOUT_RESOURCE_LEVEL_CONTROLS,
@@ -21,6 +20,7 @@ from products.access_control.backend.facade.user_access_control import (
     UserAccessControl,
     _AccessControl,
     _ObjectAccessTarget,
+    access_control_models_available,
     default_access_level,
 )
 from products.access_control.backend.models.access_control import AccessControl
@@ -220,7 +220,7 @@ class SubjectAccessControl(UserAccessControl):
         query as `_cached_access_controls` minus its per-principal narrowing, which each subject
         applies in memory instead: one query for many subjects rather than one per subject."""
         assert self._team is not None
-        if not EE_AVAILABLE:
+        if not access_control_models_available():
             return []
         return list(AccessControl.objects.filter(team_id=self._team.id))
 

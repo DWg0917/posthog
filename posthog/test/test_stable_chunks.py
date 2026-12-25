@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from django.contrib.auth.models import AnonymousUser
+from django.template.loader import render_to_string
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
 import structlog
@@ -63,6 +64,66 @@ class TestStableChunks(SimpleTestCase):
                 "static/stylesEagerTailwind-AAAA1111.css",
                 "static/stylesEagerApp-BBBB2222.css",
             )
+
+    @parameterized.expand(
+        [
+            ("old build", None, False),
+            ("missing file", "importMap-S0123456789.js", False),
+            ("unversioned file", "other.js", True),
+        ]
+    )
+    def test_unavailable_script_keeps_the_inline_map(self, _name, script, present):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "stable-chunks-manifest.json"
+            manifest = {**VALID_MANIFEST, "importMapScript": script} if script else VALID_MANIFEST
+            if present:
+                (path.parent / script).touch()
+            path.write_text(json.dumps(manifest))
+            stable = read_stable_chunks_manifest(str(path))
+
+        assert stable is not None
+        assert stable.import_map_script is None
+        assert json.loads(stable.import_map_json(""))["imports"] == {"@c/eAAAA": "/static/index-S0000000000.js"}
+
+    @parameterized.expand(
+        [
+            ("local home", "/project/1/home", True, True, "", True),
+            ("trailing slash", "/project/2/home/?tab=x", True, True, "", True),
+            ("signed out", "/project/1/home", False, True, "", False),
+            ("hosted", "/project/1/home", True, False, "", False),
+            ("other scene", "/project/1/events", True, True, "", False),
+            ("cdn", "/project/1/home", True, True, "https://cdn.example.com", False),
+            ("inline retry", "/project/1/home?stable_chunks=inline", True, True, "", False),
+        ]
+    )
+    def test_home_import_map_delivery(self, _name, url, authenticated, local, js_url, external):
+        script = "importMap-S0123456789.js"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "stable-chunks-manifest.json"
+            (path.parent / script).write_text("registerMap()")
+            path.write_text(json.dumps({**VALID_MANIFEST, "importMapScript": script}))
+            stable = read_stable_chunks_manifest(str(path))
+
+        assert stable is not None
+        request = RequestFactory().get(url + ("&" if "?" in url else "?") + "no-preloaded-app-context=1")
+        request.user = User() if authenticated else AnonymousUser()
+        request.csp_nonce = "page-nonce"
+        with (
+            override_settings(E2E_TESTING=True, JS_URL=js_url),
+            patch("posthog.utils.uses_local_access", return_value=local),
+            patch("posthog.utils.stable_chunks_for_request", return_value=stable),
+        ):
+            context = get_context_for_template("index.html", request)
+            head = render_to_string("head.html", context, request=request)
+
+        if external:
+            self.assertInHTML(f'<script nonce="page-nonce" src="/static/{script}"></script>', head, count=1)
+            assert "stable_chunks_importmap" not in context
+        else:
+            assert script not in head
+            assert json.loads(context["stable_chunks_importmap"])["imports"] == {
+                "@c/eAAAA": f"{js_url}/static/index-S0000000000.js"
+            }
 
     def test_import_map_cannot_close_its_script_tag(self):
         with tempfile.TemporaryDirectory() as directory:

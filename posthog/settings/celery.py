@@ -3,8 +3,9 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from kombu import Exchange, Queue
 
-from posthog.settings.base_variables import TEST
+from posthog.settings.base_variables import SELF_MANAGED_LOCAL_FEATURES, TEST
 from posthog.settings.data_stores import REDIS_URL
+from posthog.settings.ee import EE_AVAILABLE
 from posthog.settings.utils import get_from_env, str_to_bool
 
 # Freeze the worker parent's objects before the prefork pool forks, so the pool children keep sharing
@@ -23,7 +24,7 @@ CELERY_DEFAULT_QUEUE = "celery"
 # List them here so Celery's import_default_modules() registers them deterministically
 # (worker + tests), independent of what else got imported.
 CELERY_IMPORTS: list[str] = [
-    "ee.tasks.quota_limiting",
+    *(["ee.tasks.quota_limiting"] if EE_AVAILABLE else []),
     "posthog.api.oauth.cimd",
     "posthog.api.oauth.provisioning_review",
     "posthog.caching.warming",
@@ -92,7 +93,9 @@ if _broker_visibility_timeout_seconds is not None:
 # dedicated broker can set a pool size per process instead (Celery's own default is 10).
 CELERY_BROKER_POOL_LIMIT = get_from_env("CELERY_BROKER_POOL_LIMIT", 0, type_cast=int)
 
-CELERY_BEAT_MAX_LOOP_INTERVAL = 30  # sleep max 30sec before checking for new periodic events
+# Kombu treats Redis NOREPLICAS during a promotion as a channel error.
+CELERY_BROKER_CHANNEL_ERROR_RETRY = SELF_MANAGED_LOCAL_FEATURES
+CELERY_BEAT_MAX_LOOP_INTERVAL = 5 if SELF_MANAGED_LOCAL_FEATURES else 30
 CELERY_RESULT_BACKEND = _celery_redis_url("CELERY_RESULT_BACKEND_REDIS_URL", REDIS_URL)
 CELERY_IGNORE_RESULT = True  # only applies to delay(), must do @shared_task(ignore_result=True) for apply_async
 CELERY_RESULT_EXPIRES = timedelta(days=4)  # expire tasks after 4 days instead of the default 1

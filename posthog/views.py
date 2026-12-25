@@ -23,7 +23,7 @@ from prometheus_client import REGISTRY, CollectorRegistry, generate_latest, mult
 
 from posthog.auth import AUTH_BRAND_COOKIE, apply_auth_brand_cookie, normalize_auth_brand
 from posthog.cache_utils import cache_for
-from posthog.cloud_utils import is_cloud, is_hobby
+from posthog.cloud_utils import is_cloud, is_hobby, uses_local_access
 from posthog.credentials_service.callers import CredentialsCaller
 from posthog.credentials_service.errors import CredentialsServiceFailure
 from posthog.credentials_service.settings_fallback import get_many_or_settings
@@ -257,6 +257,19 @@ def preflight_check(request: HttpRequest) -> JsonResponse:
         response["dev_disable_navigation_hooks"] = True
 
     if request.user.is_authenticated:
+        if uses_local_access():
+            response["self_managed_billing"] = True
+            response["self_managed_ai_provider"] = None
+            if settings.SELF_MANAGED_AI_MODEL:
+                from posthog.llm.gateway_client import resolve_ai_gateway_config
+
+                if resolve_ai_gateway_config() is not None:
+                    from posthog.platform_admin.runtime import ai_provider_name
+
+                    provider, demo = ai_provider_name(request.user.current_organization_id)
+                    response["self_managed_ai_provider"] = provider
+                    response["self_managed_ai_demo"] = demo
+
         from products.webmcp.backend.facade import (  # noqa: PLC0415 - circular via posthog.api.oauth, which imports this module
             api as webmcp_api,
         )

@@ -358,6 +358,7 @@ export const searchListsLogic = kea<searchListsLogicType>([
                         featureFlags,
                         isCloudOrDev,
                         realm: preflight?.realm,
+                        selfManagedBilling: preflight?.self_managed_billing,
                         currentTeam,
                         currentOrganization,
                         hasOrganizationIntegrations,

@@ -5,7 +5,7 @@ mod group;
 mod person;
 mod repair;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::PgPool;
@@ -45,6 +45,35 @@ pub struct PostgresStorage {
     pub(crate) team_delete_max_concurrent_chunks: usize,
     pub(crate) tombstoned_delete_max_rows: usize,
     pub(crate) hash_key_override_statement_timeout_ms: u64,
+}
+
+async fn acquire_connection<T, F: std::future::Future<Output = Result<T, sqlx::Error>>>(
+    timeout: Duration,
+    mut acquire: impl FnMut() -> F,
+) -> Result<T, sqlx::Error> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let first = acquire().await;
+    let disconnected = match &first {
+        Err(sqlx::Error::Protocol(message)) => {
+            message.starts_with("unexpected response from SSLRequest: 0x00")
+        }
+        Err(sqlx::Error::Io(error)) => matches!(
+            error.kind(),
+            std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::BrokenPipe
+        ),
+        _ => false,
+    };
+    if !disconnected {
+        return first;
+    }
+    tokio::time::timeout_at(deadline, async {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        acquire().await
+    })
+    .await
+    .unwrap_or(Err(sqlx::Error::PoolTimedOut))
 }
 
 impl PostgresStorage {
@@ -131,7 +160,11 @@ impl PostgresStorage {
         pool_label: &str,
     ) -> Result<PoolConnection<Postgres>, StorageError> {
         let start = Instant::now();
-        let conn = pool.acquire().await.map_err(StorageError::from)?;
+        let conn = if pool.options().get_test_before_acquire() {
+            acquire_connection(pool.options().get_acquire_timeout(), || pool.acquire()).await?
+        } else {
+            pool.acquire().await?
+        };
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
         common_metrics::histogram(
             DB_POOL_ACQUIRE_DURATION,
@@ -167,6 +200,35 @@ impl PostgresStorage {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn acquisition_survives_a_disconnect_but_preserves_the_deadline_and_protocol_errors() {
+        for (response, timeout, expected) in [
+            ("0x00", 1000, "connected"),
+            ("0x00", 100, "timeout"),
+            ("0x41", 1000, "protocol"),
+        ] {
+            let mut results = [
+                Err(sqlx::Error::Protocol(format!(
+                    "unexpected response from SSLRequest: {response}"
+                ))),
+                Ok(()),
+            ]
+            .into_iter();
+            let result = super::acquire_connection(Duration::from_millis(timeout), || {
+                std::future::ready(results.next().unwrap())
+            })
+            .await;
+            let outcome = match result {
+                Ok(()) => "connected",
+                Err(sqlx::Error::PoolTimedOut) => "timeout",
+                Err(sqlx::Error::Protocol(_)) => "protocol",
+                other => panic!("unexpected acquisition result: {other:?}"),
+            };
+            assert_eq!(outcome, expected);
+        }
+    }
 
     #[test]
     fn every_compile_time_query_carries_its_query_tag() {

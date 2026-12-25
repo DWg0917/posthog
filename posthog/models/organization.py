@@ -22,9 +22,10 @@ import structlog
 import dateutil.parser
 from rest_framework import exceptions
 
-from posthog.cloud_utils import is_cloud
+from posthog.cloud_utils import is_cloud, uses_local_xaa
 from posthog.constants import INVITE_DAYS_VALIDITY, MAX_SLUG_LENGTH, AvailableFeature
 from posthog.dataclasses import frozen
+from posthog.entitlements.local import local_product_features
 from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import LowercaseSlugField, UUIDTModel, create_with_slug, generate_slug_candidates, sane_repr
@@ -475,8 +476,28 @@ class Organization(ModelActivityMixin, UUIDTModel):
                 return (license.plan, "ee")
         return (None, None)
 
+    @staticmethod
+    def local_catalog() -> list[ProductFeature] | None:
+        return local_product_features(
+            enabled=settings.SELF_MANAGED_LOCAL_FEATURES,
+            cloud=is_cloud(),
+            enterprise=settings.EE_AVAILABLE,
+            xaa=uses_local_xaa(),
+        )
+
+    def local_features(self) -> list[ProductFeature] | None:
+        from posthog.platform_admin.runtime import enabled, organization_policy
+
+        catalog = self.local_catalog()
+        if catalog is None or self._state.adding or not enabled():
+            return catalog
+        policy = organization_policy(self.pk)
+        return [feature for feature in catalog if policy.permits(feature["key"])]
+
     def update_available_product_features(self) -> list[ProductFeature]:
         """Updates field `available_product_features`. Does not `save()`."""
+        if (features_local := self.local_features()) is not None:
+            return features_local
         if is_cloud() or self.usage:
             # Since billing V2 we just use the field which is updated when the billing service is called
             return self.available_product_features or []
@@ -508,8 +529,12 @@ class Organization(ModelActivityMixin, UUIDTModel):
         return self.available_product_features
 
     def get_available_feature(self, feature: Union[AvailableFeature, str]) -> ProductFeature | None:
+        from posthog.platform_admin.rules import OPTION_BY_KEY
+
+        local = self.local_features() if feature in OPTION_BY_KEY else self.local_catalog()
+        features = local if local is not None else self.available_product_features or []
         return next(
-            filter(lambda f: f and f.get("key") == feature, self.available_product_features or []),
+            filter(lambda f: f and f.get("key") == feature, features),
             None,
         )
 
@@ -632,6 +657,9 @@ class Organization(ModelActivityMixin, UUIDTModel):
             ...
         }
         """
+        if not settings.EE_AVAILABLE:
+            return {}
+
         from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, get_client
 
         team_tokens = [t for t in self.teams.values_list("api_token", flat=True) if t]
@@ -749,7 +777,7 @@ def remember_organization_field_changes(sender, instance: Organization, **kwargs
 
 @receiver(post_save, sender=Organization)
 def sync_quota_limits_on_active_state_change(sender, instance: Organization, created: bool, **kwargs):
-    if created or not instance._is_active_changed:
+    if created or not instance._is_active_changed or not settings.EE_AVAILABLE:
         return
 
     organization_id = instance.pk
@@ -1117,6 +1145,8 @@ def sync_billing_on_membership_save(sender, instance: OrganizationMembership, cr
 @receiver(post_save, sender=Organization)
 def cache_organization_session_age(sender, instance, **kwargs):
     """Cache organization's session_cookie_age in Redis when it changes."""
+    if settings.SELF_MANAGED_LOCAL_FEATURES and not settings.EE_AVAILABLE:
+        return
     if instance.session_cookie_age is not None:
         cache.set(f"org_session_age:{instance.id}", instance.session_cookie_age)
     else:

@@ -82,6 +82,8 @@ from .contracts import (
     ExperimentRunningTimeOutlook,
     ExperimentRunningTimeTarget,
     ExperimentValidationError,
+    HoldoutEdit,
+    HoldoutRevision,
     LatestRecalculation,
     LinkedExperiment,
     MetricRecalculationResult,
@@ -100,6 +102,20 @@ from .enums import LEGACY_METRIC_KINDS, MAX_DEFAULT_CONFIDENCE_LEVEL, MIN_DEFAUL
 from .warehouse_native_access import warehouse_native_connection_id
 
 logger = structlog.get_logger(__name__)
+
+
+def get_holdout_revision(*, team_id: int, holdout_id: int) -> HoldoutRevision | None:
+    from products.experiments.backend.logic.local_holdouts import current_revision
+
+    return current_revision(team_id=team_id, holdout_id=holdout_id)
+
+
+def change_holdout(
+    *, team: Team, user: User, expected: HoldoutRevision, edit: HoldoutEdit | None, approved: bool = False
+) -> HoldoutRevision | None:
+    from products.experiments.backend.logic.local_holdouts import apply_change
+
+    return apply_change(team=team, user=user, expected=expected, edit=edit, approved=approved)
 
 
 def create_experiment(*, team: Team, user: User, input_dto: CreateExperimentInput) -> Experiment:

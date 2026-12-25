@@ -1,7 +1,8 @@
 from django.conf import settings
 
 from posthog.clickhouse.kafka_engine import kafka_engine, kafka_num_consumers
-from posthog.clickhouse.table_engines import AggregatingMergeTree, Distributed, MergeTreeEngine, ReplicationScheme
+from posthog.clickhouse.self_managed_signals import read_engine, sharded_signals_enabled, storage_engine
+from posthog.clickhouse.table_engines import AggregatingMergeTree, Distributed, ReplicationScheme
 from posthog.run_mode import RunMode, run_mode
 
 from .trace_attributes import (
@@ -107,7 +108,7 @@ CREATE TABLE IF NOT EXISTS {settings.CLICKHOUSE_LOGS_CLUSTER_DATABASE}.{TABLE_NA
         ORDER BY trace_id
     )
 )
-ENGINE = {MergeTreeEngine(TABLE_NAME, replication_scheme=ReplicationScheme.REPLICATED)}
+ENGINE = {storage_engine(TABLE_NAME)}
 PARTITION BY toDate(original_expiry_timestamp)
 PRIMARY KEY (team_id, time_bucket, service_name, resource_fingerprint, status_code, name, timestamp)
 ORDER BY (team_id, time_bucket, service_name, resource_fingerprint, status_code, name, timestamp)
@@ -125,10 +126,7 @@ def TRACE_SPANS_DISTRIBUTED_TABLE_SQL():
     return """
 CREATE TABLE IF NOT EXISTS {database}.trace_spans_distributed AS {database}.{table_name} ENGINE = {engine}
 """.format(
-        engine=Distributed(
-            data_table=TABLE_NAME,
-            cluster=settings.CLICKHOUSE_LOGS_CLUSTER,
-        ),
+        engine=read_engine(TABLE_NAME),
         database=settings.CLICKHOUSE_LOGS_CLUSTER_DATABASE,
         table_name=TABLE_NAME,
     )
@@ -335,6 +333,8 @@ SETTINGS
 
 def KAFKA_TRACE_SPANS_AVRO_MV(to_table: str = TABLE_NAME):
     db = settings.CLICKHOUSE_LOGS_CLUSTER_DATABASE
+    if to_table == TABLE_NAME and sharded_signals_enabled():
+        to_table = "writable_trace_spans"
     # `to_table` defaults to `trace_spans` for the environments that keep this MV on the logs
     # nodes, where that table is local. Dev keeps it on the apm nodes instead, which host only
     # `writable_trace_spans` — the Distributed proxy — so migration 0330 passes that name there.

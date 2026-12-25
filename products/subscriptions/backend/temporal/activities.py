@@ -13,14 +13,15 @@ import temporalio.activity
 from structlog import get_logger
 from temporalio.exceptions import ApplicationError
 
+from posthog.cloud_utils import uses_local_access
 from posthog.dataclasses import frozen
+from posthog.platform_admin.runtime import reports_allowed
 from posthog.sync import database_sync_to_async
 from posthog.utils import pluralize
 
 from products.dashboards.backend.facade import api as dashboards_api
 from products.dashboards.backend.facade.contracts import DashboardInsightTileSummary, DashboardSummary
 from products.exports.backend.models.exported_asset import ExportedAsset
-from products.product_analytics.backend.facade.api import insights_including_soft_deleted_for_team
 from products.product_analytics.backend.facade.models import Insight
 from products.subscriptions.backend.logic import _capture_delivery_failed_event
 from products.subscriptions.backend.logic.auto_disable import (
@@ -34,6 +35,7 @@ from products.subscriptions.backend.logic.failure_notifications import (
     create_subscription_delivery_failure_notification,
     send_subscription_delivery_failure_email,
 )
+from products.subscriptions.backend.logic.report_prompts import LOCAL_REPORT_STATE, local_report_revision
 from products.subscriptions.backend.logic.slack_subscriptions import send_slack_message_with_integration_async
 from products.subscriptions.backend.logic.subscription_utils import (
     ASSET_GENERATION_FAILED_MESSAGE,
@@ -44,7 +46,6 @@ from products.subscriptions.backend.logic.subscription_utils import (
 from products.subscriptions.backend.logic.teams_subscriptions import build_teams_subscription_card
 from products.subscriptions.backend.models.subscription import Subscription, SubscriptionDelivery
 from products.subscriptions.backend.models.subscription_context import SubscriptionContext
-from products.subscriptions.backend.temporal.ai_subscription.activities import _deliver_ai_subscription
 from products.subscriptions.backend.temporal.delivery_common import (
     auto_disable_and_return,
     deliver_email,
@@ -54,6 +55,7 @@ from products.subscriptions.backend.temporal.delivery_webhook import deliver_tea
 from products.subscriptions.backend.temporal.insight_snapshot import (
     build_initial_content_snapshot,
     build_insight_delivery_snapshot,
+    insight_tiles_in_layout_order,
 )
 from products.subscriptions.backend.temporal.types import (
     CreateDeliveryRecordInputs,
@@ -71,6 +73,11 @@ from products.subscriptions.backend.temporal.types import (
     RecipientResultStatus,
     UpdateDeliveryRecordInputs,
 )
+
+if settings.EE_AVAILABLE:
+    from products.subscriptions.backend.temporal.ai_subscription.activities import _deliver_ai_subscription
+elif uses_local_access():
+    from products.subscriptions.backend.temporal.local_report import deliver_local_report
 
 LOGGER = get_logger(__name__)
 
@@ -99,22 +106,6 @@ class ResolvedExportableInsights:
     dashboard: DashboardSummary | None = None
 
 
-def _insight_tiles_in_layout_order(
-    *, team_id: int, dashboard_id: int
-) -> list[tuple[DashboardInsightTileSummary | None, Insight]]:
-    tiles = sorted(
-        dashboards_api.insight_tiles(dashboard_id=dashboard_id),
-        key=lambda tile: (tile.layouts.get("sm", {}).get("y", 100), tile.layouts.get("sm", {}).get("x", 100)),
-    )
-    insights = {
-        insight.id: insight
-        for insight in insights_including_soft_deleted_for_team(
-            team_id=team_id, insight_ids=[tile.insight_id for tile in tiles]
-        )
-    }
-    return [(tile, insights[tile.insight_id]) for tile in tiles if tile.insight_id in insights]
-
-
 async def _resolve_exportable_insights(subscription: Subscription) -> ResolvedExportableInsights:
     dashboard = (
         await database_sync_to_async(dashboards_api.get_dashboard, thread_sensitive=False)(
@@ -133,7 +124,7 @@ async def _resolve_exportable_insights(subscription: Subscription) -> ResolvedEx
                 dashboard=dashboard,
             )
 
-        tile_insight_pairs = await database_sync_to_async(_insight_tiles_in_layout_order, thread_sensitive=False)(
+        tile_insight_pairs = await database_sync_to_async(insight_tiles_in_layout_order, thread_sensitive=False)(
             team_id=subscription.team_id, dashboard_id=dashboard.id
         )
         available_insight_count = len(tile_insight_pairs)
@@ -215,7 +206,9 @@ async def _persist_content_snapshot(
 
 @temporalio.activity.defn
 async def fetch_due_subscriptions_activity(inputs: FetchDueSubscriptionsActivityInputs) -> list[DueSubscription]:
-    now_with_buffer = dt.datetime.now(dt.UTC) + dt.timedelta(minutes=inputs.buffer_minutes)
+    # Jobs already queued before the local schedule was updated can still carry a lookahead.
+    buffer_minutes = 0 if uses_local_access() else inputs.buffer_minutes
+    now_with_buffer = dt.datetime.now(dt.UTC) + dt.timedelta(minutes=buffer_minutes)
     await LOGGER.ainfo("Fetching due subscriptions", deadline=now_with_buffer)
 
     @database_sync_to_async(thread_sensitive=False)
@@ -260,6 +253,9 @@ async def validate_subscription_for_delivery(subscription_id: int) -> DeliveryAb
     # prior auto-disable committed must not re-fire side effects.
     if not subscription.enabled:
         await LOGGER.ainfo("validate_subscription.already_disabled_skipping", subscription_id=subscription_id)
+        return DeliveryAbort()
+
+    if uses_local_access() and not await database_sync_to_async(reports_allowed)(subscription.team_id):
         return DeliveryAbort()
 
     reason = get_subscription_disable_reason(subscription.target_type, subscription.integration_id)
@@ -313,6 +309,9 @@ async def create_export_assets(inputs: CreateExportAssetsInputs) -> CreateExport
         Subscription.objects.select_related("created_by", "insight", "team").get,
         thread_sensitive=False,
     )(pk=inputs.subscription_id)
+
+    if uses_local_access() and not await database_sync_to_async(reports_allowed)(subscription.team_id):
+        raise ApplicationError("Report subscriptions are unavailable for this organization.", non_retryable=True)
 
     team = subscription.team
     has_dashboard = subscription.dashboard_id is not None
@@ -496,6 +495,9 @@ async def _deliver_subscription(inputs: DeliverSubscriptionInputs) -> DeliverSub
         LOGGER.info("deliver_subscription.skipped_disabled", subscription_id=inputs.subscription_id)
         return DeliverSubscriptionResult(recipient_results=[])
 
+    if uses_local_access() and not await database_sync_to_async(reports_allowed)(subscription.team_id):
+        return DeliverSubscriptionResult(recipient_results=[])
+
     previous_target_value = inputs.previous_target_value
     if previous_target_value is None:
         previous_target_value = inputs.previous_value
@@ -515,6 +517,11 @@ async def _deliver_subscription(inputs: DeliverSubscriptionInputs) -> DeliverSub
     )
 
     if subscription.resource_type == Subscription.ResourceType.AI_PROMPT:
+        if uses_local_access():
+            return await deliver_local_report(inputs, recipient_results)
+        if not settings.EE_AVAILABLE:
+            raise ApplicationError("AI report delivery is unavailable", non_retryable=True)
+
         return await _deliver_ai_subscription(subscription, inputs, recipient_results)
 
     return await _deliver_insight_dashboard_subscription(
@@ -683,6 +690,8 @@ async def create_delivery_record(inputs: CreateDeliveryRecordInputs) -> uuid.UUI
             )
 
         content_snapshot = build_initial_content_snapshot(subscription)
+        if uses_local_access() and subscription.resource_type == Subscription.ResourceType.AI_PROMPT:
+            content_snapshot[LOCAL_REPORT_STATE] = {"revision": local_report_revision(subscription)}
         context_refs = sorted(
             context.ref
             for context in SubscriptionContext.objects.for_team(subscription.team_id).filter(subscription=subscription)

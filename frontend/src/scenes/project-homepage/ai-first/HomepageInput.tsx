@@ -3,10 +3,11 @@ import posthog from 'posthog-js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { IconArrowRight, IconClock, IconInfo, IconPin, IconSparkles } from '@posthog/icons'
-import { LemonSkeleton, Tooltip } from '@posthog/lemon-ui'
+import { LemonButton, LemonSkeleton, Tooltip } from '@posthog/lemon-ui'
 
 import { Search } from 'lib/components/Search/Search'
 import { Link } from 'lib/lemon-ui/Link'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 import { ButtonPrimitive } from 'lib/ui/Button/ButtonPrimitives'
 import { Label } from 'lib/ui/Label/Label'
 import { TextareaPrimitive } from 'lib/ui/TextareaPrimitive/TextareaPrimitive'
@@ -37,7 +38,8 @@ import { HOMEPAGE_TAB_ID } from './constants'
 import { HomepageAiConsentNotice } from './HomepageAiConsentNotice'
 import { SUGGESTIONS_LIMIT } from './homepageSuggestions'
 
-function IdleInput(): JSX.Element {
+function IdleInput({ provider, demo }: { provider?: string | null; demo?: boolean }): JSX.Element {
+    const localOnly = provider === null
     const { query, fillInHint, aiConsentRequired, dataProcessingAccepted } = useValues(aiFirstHomepageLogic)
     const { setQuery, submitQuery, submitAiQuery, enterAiMode, setFillInHint } = useActions(aiFirstHomepageLogic)
     const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -73,10 +75,14 @@ function IdleInput(): JSX.Element {
                 <div className="flex w-full py-1 px-1 max-h-[300px] items-end gap-1">
                     {!query && !fillInHint && (
                         <span className="text-tertiary pointer-events-none absolute left-2.5 top-2 flex items-center gap-1">
-                            <span className="text-tertiary">What can I help you with?</span>
-                            <span className="text-tertiary opacity-50 contrast-more:opacity-100 hidden @xl/main-content:inline">
-                                / for commands
+                            <span className="text-tertiary">
+                                {provider === undefined ? 'What can I help you with?' : '例如，最近7天的事件趋势'}
                             </span>
+                            {provider === undefined && (
+                                <span className="text-tertiary opacity-50 contrast-more:opacity-100 hidden @xl/main-content:inline">
+                                    / for commands
+                                </span>
+                            )}
                         </span>
                     )}
                     {/* Postfix cue after the typed-in prefix (aligned to the textarea text origin). */}
@@ -94,7 +100,7 @@ function IdleInput(): JSX.Element {
                         onChange={(e) => {
                             const value = e.target.value
                             // Typing / or @ as the first character enters AI mode without sending
-                            if (value === '/' || value === '@') {
+                            if (provider === undefined && (value === '/' || value === '@')) {
                                 posthog.capture('homepage ai mode entered', { trigger: value })
                                 enterAiMode(value)
                                 return
@@ -147,6 +153,7 @@ function IdleInput(): JSX.Element {
                         <div className="flex items-center gap-1">
                             <ButtonPrimitive
                                 size="xs"
+                                type="button"
                                 className="text-tertiary hover:text-primary shrink-0"
                                 onClick={() => {
                                     posthog.capture('homepage query submitted', { mode: 'search' })
@@ -155,9 +162,10 @@ function IdleInput(): JSX.Element {
                             >
                                 <span className="text-xxs">Tab to search</span>
                             </ButtonPrimitive>
-                            <Tooltip title={!query.trim() ? 'Try asking a question' : undefined}>
+                            <Tooltip title={!localOnly && !query.trim() ? 'Try asking a question' : undefined}>
                                 <ButtonPrimitive
-                                    onClick={submitAi}
+                                    type="submit"
+                                    aria-label={localOnly ? '查询事件' : provider ? '发送问题' : 'Ask PostHog AI'}
                                     iconOnly
                                     className="-mr-0.5 shrink-0"
                                     disabled={!query.trim()}
@@ -169,6 +177,30 @@ function IdleInput(): JSX.Element {
                     </div>
                 </div>
             </label>
+            {provider !== undefined && !query.trim() && (
+                <div className="mt-3 flex flex-wrap justify-center gap-2">
+                    {[
+                        { label: '近 7 天事件趋势', prompt: '最近7天的事件趋势', id: 'events' },
+                        { label: '对比最近两周', prompt: '对比最近7天的事件量', id: 'compare' },
+                        ...(provider && demo
+                            ? [{ label: '测试中文对话', prompt: '请用中文回复测试消息', id: 'demo' }]
+                            : []),
+                    ].map(({ label, prompt, id }) => (
+                        <LemonButton
+                            key={id}
+                            type="secondary"
+                            size="small"
+                            data-attr={`homepage-local-ai-${id}`}
+                            onClick={() => {
+                                setQuery(prompt)
+                                submitAiQuery()
+                            }}
+                        >
+                            {label}
+                        </LemonButton>
+                    ))}
+                </div>
+            )}
             {aiConsentRequired && !dataProcessingAccepted && (
                 <div className="w-full mt-2">
                     <HomepageAiConsentNotice onApproved={submitAiQuery} />
@@ -359,7 +391,7 @@ function RailEmptyState({
     )
 }
 
-function IdleGrid(): JSX.Element {
+function IdleGrid({ searchOnly }: { searchOnly: boolean }): JSX.Element {
     const {
         gridItems,
         displayedSuggestionItems,
@@ -393,10 +425,10 @@ function IdleGrid(): JSX.Element {
 
     const columns = useMemo(
         () => [
-            { key: 'suggestions', items: displayedSuggestionItems },
+            { key: 'suggestions', items: searchOnly ? [] : displayedSuggestionItems },
             { key: 'rail', items: [...railItemsByKind.dashboard, ...railItemsByKind.recent] },
         ],
-        [displayedSuggestionItems, railItemsByKind]
+        [displayedSuggestionItems, railItemsByKind, searchOnly]
     )
 
     // Persist item counts when loading finishes so skeletons match on next visit
@@ -557,36 +589,38 @@ function IdleGrid(): JSX.Element {
             {/* Suggestions list, or the selected topic's suggestions in the same slot */}
             {/* The key remounts the column on every topic change, so the fade replays and the swap
                 reads as an answer to the badge click. Deselecting remounts without the class. */}
-            <div
-                key={selectedTopic ?? 'default'}
-                role="rowgroup"
-                className={cn(
-                    'flex-[2] min-w-0 flex flex-col gap-px',
-                    COLORFUL_ICONS,
-                    selectedTopic && 'animate-fade-in motion-reduce:animate-none'
-                )}
-                data-attr="homepage-grid-column-suggestion"
-                style={{ minHeight: SUGGESTION_CARDS_HEIGHT_PX }}
-            >
-                <Label className="px-2 mb-1 flex items-center gap-1" intent="menu">
-                    <IconSparkles className="size-3" />
-                    Ask PostHog AI
-                </Label>
-                {/* The static fill means the list is never empty, so gate on the sources
+            {!searchOnly && (
+                <div
+                    key={selectedTopic ?? 'default'}
+                    role="rowgroup"
+                    className={cn(
+                        'flex-[2] min-w-0 flex flex-col gap-px',
+                        COLORFUL_ICONS,
+                        selectedTopic && 'animate-fade-in motion-reduce:animate-none'
+                    )}
+                    data-attr="homepage-grid-column-suggestion"
+                    style={{ minHeight: SUGGESTION_CARDS_HEIGHT_PX }}
+                >
+                    <Label className="px-2 mb-1 flex items-center gap-1" intent="menu">
+                        <IconSparkles className="size-3" />
+                        Ask PostHog AI
+                    </Label>
+                    {/* The static fill means the list is never empty, so gate on the sources
                     having resolved; a selected topic is static data and never loads */}
-                {!selectedTopic && suggestionItemsLoading ? (
-                    <GridSkeletons kind="suggestion" counts={skeletonCounts} />
-                ) : (
-                    displayedSuggestionItems.map((item, rowIndex) => (
-                        <SuggestionRow
-                            key={item.id}
-                            item={item}
-                            highlighted={visibleHighlight?.[0] === 0 && visibleHighlight?.[1] === rowIndex}
-                            onHighlight={(over) => highlightFromPointer(over ? [0, rowIndex] : null)}
-                        />
-                    ))
-                )}
-            </div>
+                    {!selectedTopic && suggestionItemsLoading ? (
+                        <GridSkeletons kind="suggestion" counts={skeletonCounts} />
+                    ) : (
+                        displayedSuggestionItems.map((item, rowIndex) => (
+                            <SuggestionRow
+                                key={item.id}
+                                item={item}
+                                highlighted={visibleHighlight?.[0] === 0 && visibleHighlight?.[1] === rowIndex}
+                                onHighlight={(over) => highlightFromPointer(over ? [0, rowIndex] : null)}
+                            />
+                        ))
+                    )}
+                </div>
+            )}
 
             {/* Navigation rail: pinned dashboards and recents */}
             <div role="rowgroup" className="flex-1 min-w-0 flex flex-col gap-px" data-attr="homepage-grid-column-nav">
@@ -631,14 +665,26 @@ export function HomepageInput(): JSX.Element {
     const { mode, query, selectedTopic } = useValues(aiFirstHomepageLogic)
     const { setSelectedTopic } = useActions(aiFirstHomepageLogic)
     const { user } = useValues(userLogic)
+    const { preflight } = useValues(preflightLogic)
+    const provider = preflight?.self_managed_ai_provider
+    const showCloudSuggestions = provider === undefined
 
     return (
         // Idle gets extra width for the suggestions grid; AI and search keep the chat width
         <div className={cn('w-full mx-auto py-2', mode === 'idle' ? 'max-w-240' : 'max-w-180')}>
             {mode === 'idle' && (
                 <div className="flex flex-col items-center gap-3 pb-(--scene-layout-header-height)">
-                    <Intro forceHeadline={`Hello ${user?.first_name || 'there'}`} forceSubheadline={null} />
-                    <IdleInput />
+                    <Intro
+                        forceHeadline={
+                            provider === null
+                                ? '本地事件查询'
+                                : provider
+                                  ? `PostHog AI 对话 · ${provider}`
+                                  : `Hello ${user?.first_name || 'there'}`
+                        }
+                        forceSubheadline={null}
+                    />
+                    <IdleInput provider={provider} demo={preflight?.self_managed_ai_demo} />
                     {/* Badges + grid collapse together as a single box when the user starts typing /
                         leaves idle. Hidden on mobile — only shown at @xl, where the suggestions list
                         and the rail sit side by side. */}
@@ -652,13 +698,15 @@ export function HomepageInput(): JSX.Element {
                             gap-6 spaces the badges from the row below — it's part of the flex column's
                             laid-out height, so it's counted in the collapse and the vertical centering. */}
                         <div className="overflow-hidden flex flex-col items-center gap-6">
-                            <TopicBadges
-                                className="shrink-0"
-                                topics={HOMEPAGE_SUGGESTION_TOPICS}
-                                selectedKey={selectedTopic}
-                                onSelect={setSelectedTopic}
-                            />
-                            <IdleGrid />
+                            {showCloudSuggestions && (
+                                <TopicBadges
+                                    className="shrink-0"
+                                    topics={HOMEPAGE_SUGGESTION_TOPICS}
+                                    selectedKey={selectedTopic}
+                                    onSelect={setSelectedTopic}
+                                />
+                            )}
+                            <IdleGrid searchOnly={!showCloudSuggestions} />
                         </div>
                     </div>
                 </div>

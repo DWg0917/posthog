@@ -113,6 +113,7 @@ from posthog.models.user import User
 from posthog.permissions import dashboard_v2_enabled, scopes_caller_lacks
 from posthog.renderers import SafeJSONRenderer, ServerSentEventRenderer
 from posthog.resource_limits import LimitKey, check_count_limit
+from posthog.settings import EE_AVAILABLE
 from posthog.sync import database_sync_to_async
 from posthog.user_permissions import UserPermissionsSerializerMixin
 from posthog.utils import (
@@ -276,7 +277,10 @@ from products.product_analytics.backend.presentation.insight import (
 )
 from products.subscriptions.backend.facade.api import dashboard_ids_with_subscriptions
 
-from ee.hogai.utils.aio import async_to_sync
+if EE_AVAILABLE:
+    from ee.hogai.utils.aio import async_to_sync
+else:
+    from posthog.sync_stream import iter_async_stream as async_to_sync
 
 if TYPE_CHECKING:
     from drf_spectacular.openapi import AutoSchema

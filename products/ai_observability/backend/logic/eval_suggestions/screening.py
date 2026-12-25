@@ -24,13 +24,16 @@ from posthog.models.team import Team
 
 from products.ai_observability.backend.logic.consent import consented_team_ids
 
-from ee.hogai.utils.feature_flags import is_privacy_mode_enabled
-
 from . import catalog
 from .config import AI_PRODUCT
 from .coverage import ExistingEval
 from .measure import SampledTrace
 from .ranking import ScreeningResult
+
+if settings.EE_AVAILABLE:
+    from ee.hogai.utils.feature_flags import is_privacy_mode_enabled
+else:
+    from posthog.llm.local_context import is_privacy_mode_enabled
 
 # Calibrated on labelled traces: separation was best between 0.8 and 0.9, and 0.5 flagged far too much.
 FAILING_PROBABILITY = 0.9

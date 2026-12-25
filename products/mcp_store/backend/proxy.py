@@ -1,5 +1,5 @@
 import json
-from collections.abc import Iterator
+from collections.abc import Generator
 from typing import Any
 from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
 
@@ -10,13 +10,11 @@ from django.utils import timezone
 import httpx
 import structlog
 
-from posthog.api.streaming import sse_streaming_response
+from posthog.api.streaming import ClosableAsyncStream, sse_streaming_response
 from posthog.security.pinned_httpx import pinned_client
 from posthog.security.pinned_requests import SSRFBlockedError
 from posthog.security.url_validation import is_url_allowed
 from posthog.settings import SERVER_GATEWAY_INTERFACE
-
-from ee.hogai.utils.asgi import SyncIterableToAsync
 
 from .borrowed_credential import BORROWED_POSTHOG_CREDENTIAL_DETAIL, BorrowedCredentialRefused, is_posthog_connection
 from .models import MCPAuditEvent, MCPGatewayServer, MCPServerInstallation, MCPServerInstallationTool
@@ -903,7 +901,7 @@ def _rejected_upstream_response(url: str) -> HttpResponse:
     )
 
 
-def _stream_upstream(upstream_response: httpx.Response, client: httpx.Client) -> Iterator[bytes]:
+def _stream_upstream(upstream_response: httpx.Response, client: httpx.Client) -> Generator[bytes]:
     try:
         yield from upstream_response.iter_bytes(4096)
     except (httpx.TimeoutException, httpx.DecodingError):
@@ -915,7 +913,7 @@ def _stream_upstream(upstream_response: httpx.Response, client: httpx.Client) ->
 
 def _build_sse_response(upstream_response: httpx.Response, client: httpx.Client) -> HttpResponseBase:
     stream = _stream_upstream(upstream_response, client)
-    astream = SyncIterableToAsync(stream) if SERVER_GATEWAY_INTERFACE == "ASGI" else stream
+    astream = ClosableAsyncStream(stream, close=stream.close) if SERVER_GATEWAY_INTERFACE == "ASGI" else stream
     response = sse_streaming_response(astream, endpoint="mcp_store_proxy")
 
     if not isinstance(response, StreamingHttpResponse):

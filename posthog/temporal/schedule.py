@@ -24,10 +24,6 @@ from temporalio.service import RPCError, RPCStatusCode
 from posthog.cloud_utils import is_cloud
 from posthog.scheduling.jitter import deterministic_offset
 from posthog.slo.types import SloArea, SloConfig, SloOperation
-from posthog.temporal.ai.checkpoint_compaction.schedule import (
-    create_checkpoint_compaction_schedule,
-    should_register_checkpoint_compaction_schedule,
-)
 from posthog.temporal.ai_observability.eval_reports.schedule import (
     create_count_trigger_schedule,
     create_eval_reports_schedule,
@@ -55,10 +51,6 @@ from posthog.temporal.health_checks.schedule import create_health_check_schedule
 from posthog.temporal.ingestion_acceptance_test.schedule import create_ingestion_acceptance_test_schedule
 from posthog.temporal.mcp_analytics.intent_clustering.schedule import create_intent_clustering_coordinator_schedule
 from posthog.temporal.quota_limiting.run_quota_limiting import RunQuotaLimitingInputs
-from posthog.temporal.salesforce_enrichment.conversations_slack_workflow import ConversationsSlackEnrichmentInputs
-from posthog.temporal.salesforce_enrichment.stripe_workflow import StripeEnrichmentInputs
-from posthog.temporal.salesforce_enrichment.usage_workflow import UsageEnrichmentInputs
-from posthog.temporal.salesforce_enrichment.workflow import SalesforceEnrichmentInputs
 from posthog.temporal.sync_events_retention.types import SyncEventsRetentionInput
 from posthog.temporal.usage_report.types import RunUsageReportsInputs
 from posthog.temporal.warehouse_sources_queue_partition_management.schedule import (
@@ -72,7 +64,17 @@ from products.managed_warehouse.backend.facade.temporal import DucklakeCompactio
 from products.web_analytics.backend.temporal.digest_notification.types import WADigestNotificationInput
 from products.web_analytics.backend.temporal.weekly_digest.types import WAWeeklyDigestInput
 
-from ee.billing.salesforce_enrichment.constants import DEFAULT_CHUNK_SIZE
+if settings.EE_AVAILABLE:
+    from posthog.temporal.ai.checkpoint_compaction.schedule import (
+        create_checkpoint_compaction_schedule,
+        should_register_checkpoint_compaction_schedule,
+    )
+    from posthog.temporal.salesforce_enrichment.conversations_slack_workflow import ConversationsSlackEnrichmentInputs
+    from posthog.temporal.salesforce_enrichment.stripe_workflow import StripeEnrichmentInputs
+    from posthog.temporal.salesforce_enrichment.usage_workflow import UsageEnrichmentInputs
+    from posthog.temporal.salesforce_enrichment.workflow import SalesforceEnrichmentInputs
+
+    from ee.billing.salesforce_enrichment.constants import DEFAULT_CHUNK_SIZE
 
 logger = structlog.get_logger(__name__)
 
@@ -770,7 +772,7 @@ if settings.CLOUD_DEPLOYMENT:
     schedules.append(create_finalize_usage_reports_schedule)
     schedules.append(create_reconcile_organization_active_state_schedule)
     schedules.append(create_entitlement_repair_schedule)
-    if should_register_checkpoint_compaction_schedule():
+    if settings.EE_AVAILABLE and should_register_checkpoint_compaction_schedule():
         schedules.append(create_checkpoint_compaction_schedule)
 
 if settings.EE_AVAILABLE:

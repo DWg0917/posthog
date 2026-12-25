@@ -2,6 +2,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.db import InterfaceError, InternalError, OperationalError
+from django.test import override_settings
 
 import psycopg.errors
 from parameterized import parameterized
@@ -39,6 +40,31 @@ async def _run_and_capture(error: Exception) -> MagicMock:
         with pytest.raises(type(error)):
             await interceptor.execute_activity(mock_input)
     return mock_capture
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_self_managed_retry_recycles_the_orm_connection_after_promotion(enabled):
+    with (
+        override_settings(SELF_MANAGED_LOCAL_FEATURES=enabled),
+        patch("posthog.temporal.common.posthog_client.close_old_connections") as recycle,
+    ):
+        captured = await _run_and_capture(OperationalError("the connection is closed"))
+    assert recycle.call_count == int(enabled)
+    captured.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_failed_connection_cleanup_preserves_the_original_activity_failure():
+    with (
+        override_settings(SELF_MANAGED_LOCAL_FEATURES=True),
+        patch(
+            "posthog.temporal.common.posthog_client.close_old_connections", side_effect=RuntimeError("cleanup failed")
+        ) as recycle,
+    ):
+        captured = await _run_and_capture(OperationalError("server closed the connection unexpectedly"))
+    recycle.assert_called_once_with()
+    captured.assert_not_called()
 
 
 @pytest.mark.asyncio

@@ -32,6 +32,7 @@ common-liveness = { path = "../common/liveness" }
 # hold their per-partition maps behind sharded locks (no global mutex on the hot path).
 dashmap = { workspace = true }
 envconfig = { workspace = true }
+etcd-client = { version = "0.18", optional = true }
 # Opt-in profiling. Every hotpath macro and wrapper is a no-op unless the `hotpath` feature is on.
 # Profile an optimized build: `cargo run --release -p cohort-stream-processor --features hotpath`.
 hotpath = { version = "0.30", features = ["tokio", "sqlx"] }
@@ -72,6 +73,7 @@ nix = { version = "0.31", features = ["fs"] }
 
 [features]
 default = []
+self-managed = ["dep:etcd-client"]
 hotpath = ["hotpath/hotpath"]
 hotpath-alloc = ["hotpath", "hotpath/hotpath-alloc"]
 hotpath-prometheus = ["hotpath", "hotpath/hotpath-prometheus"]

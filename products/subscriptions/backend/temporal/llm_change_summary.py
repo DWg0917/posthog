@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import json
 import base64
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
@@ -14,9 +15,11 @@ from prometheus_client import Counter
 if TYPE_CHECKING:
     from posthog.models.team.team import Team
 
+from posthog.cloud_utils import uses_local_access
 from posthog.exceptions_capture import capture_exception
 from posthog.llm.gateway_client import GatewayNotConfiguredError, build_openai_client, resolve_ai_gateway_config
 from posthog.llm_prompt import normalize_prompt_to_string
+from posthog.platform_admin.runtime import reserve_ai_call
 from posthog.security.llm_prompt_sanitization import (
     INSIGHT_DESCRIPTION_MAX_LEN,
     INSIGHT_NAME_MAX_LEN,
@@ -473,7 +476,13 @@ def generate_change_summary(
         messages[0]["content"] += f"\n\n{TREND_FIELD_INSTRUCTIONS}"
     messages[0]["content"] += f"\n\n{SUMMARY_OUTPUT_INSTRUCTIONS}"
 
-    attached = _attach_images_to_user_message(messages, current_states, insight_images)
+    local = uses_local_access()
+    if local:
+        schema = json.dumps(to_strict_json_schema(ReportSummary), ensure_ascii=False)
+        messages[0]["content"] += (
+            f"\nRespond with a JSON object matching this schema. Do not include Markdown.\n{schema}"
+        )
+    attached = _attach_images_to_user_message(messages, current_states, None if local else insight_images)
 
     logger.info(
         "change_summary_prompt_ready",
@@ -496,22 +505,31 @@ def generate_change_summary(
     prompt_tokens, completion_tokens = 0, 0
     with client:
         for max_completion_tokens in (4096, 8192):
-            result = client.chat.completions.create(
-                model="gpt-6-luna",
-                reasoning_effort="low",
-                max_completion_tokens=max_completion_tokens,
-                response_format={
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": "subscription_summary",
-                        "strict": True,
-                        "schema": to_strict_json_schema(ReportSummary),
+            if local:
+                result = client.chat.completions.create(
+                    model=reserve_ai_call(team.id if team else None, report=True),
+                    max_tokens=max_completion_tokens,
+                    response_format={"type": "json_object"},
+                    timeout=60,
+                    messages=cast(list[ChatCompletionMessageParam], messages),
+                )
+            else:
+                result = client.chat.completions.create(
+                    model="gpt-6-luna",
+                    reasoning_effort="low",
+                    max_completion_tokens=max_completion_tokens,
+                    response_format={
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "subscription_summary",
+                            "strict": True,
+                            "schema": to_strict_json_schema(ReportSummary),
+                        },
                     },
-                },
-                timeout=30,
-                messages=cast(list[ChatCompletionMessageParam], messages),
-                user=user_tag,
-            )
+                    timeout=30,
+                    messages=cast(list[ChatCompletionMessageParam], messages),
+                    user=user_tag,
+                )
             if result.usage:
                 prompt_tokens += result.usage.prompt_tokens
                 completion_tokens += result.usage.completion_tokens

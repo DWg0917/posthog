@@ -23,6 +23,7 @@ from posthog.llm.system_one_client import system_one_configured
 from posthog.models import Team, User
 from posthog.models.organization import OrganizationMembership
 from posthog.ph_client import get_client, ph_scoped_capture
+from posthog.settings import EE_AVAILABLE
 from posthog.utils import get_instance_region
 
 from products.messaging.backend.facade.api import EmailTemplateContent, EmailTemplateSummary, get_template_email_content
@@ -78,7 +79,10 @@ from products.workflows.backend.services.data_suggestions.stages import (
 )
 from products.workflows.backend.services.hog_flow_templates import get_function_template_schema, list_step_templates
 
-from ee.hogai.utils.feature_flags import is_privacy_mode_enabled
+if EE_AVAILABLE:
+    from ee.hogai.utils.feature_flags import is_privacy_mode_enabled
+else:
+    from posthog.llm.local_context import is_privacy_mode_enabled
 
 logger = structlog.get_logger(__name__)
 

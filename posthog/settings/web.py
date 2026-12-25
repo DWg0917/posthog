@@ -1,5 +1,6 @@
 # Web app specific settings/middleware/apps setup
 import os
+import re
 import json
 from datetime import datetime, timedelta
 
@@ -12,7 +13,7 @@ from whitenoise.compress import Compressor
 from posthog.openapi.enum_names import ChoicesEnumNameOverrides
 from posthog.run_mode import derive_run_mode
 from posthog.scopes.exposure import get_scope_descriptions
-from posthog.settings.base_variables import BASE_DIR, CLOUD_DEPLOYMENT, DEBUG, TEST
+from posthog.settings.base_variables import BASE_DIR, CLOUD_DEPLOYMENT, DEBUG, SELF_MANAGED_LOCAL_FEATURES, TEST
 from posthog.settings.utils import generate_rsa_private_key_pem, get_from_env, get_list, str_to_bool
 from posthog.utils_cors import CORS_ALLOWED_TRACING_HEADERS
 
@@ -267,6 +268,39 @@ MIDDLEWARE = [
 
 DJANGO_STRUCTLOG_CELERY_ENABLED = True
 
+SELF_MANAGED_EVENT_PRICE_FEN_PER_MILLION = (
+    get_from_env("SELF_MANAGED_EVENT_PRICE_FEN_PER_MILLION", 0, type_cast=int) if SELF_MANAGED_LOCAL_FEATURES else 0
+)
+if SELF_MANAGED_EVENT_PRICE_FEN_PER_MILLION < 0:
+    raise ImproperlyConfigured("The self-managed event price cannot be negative.")
+
+
+def _self_managed_capacity(name: str, default: int) -> int:
+    if not SELF_MANAGED_LOCAL_FEATURES:
+        return default
+    value = get_from_env(name, default, type_cast=int)
+    if not 0 < value < 2**63:
+        raise ImproperlyConfigured(f"{name} must be a positive integer below 2^63.")
+    return value
+
+
+SELF_MANAGED_LOG_QUERY_MAX_BYTES = _self_managed_capacity("SELF_MANAGED_LOG_QUERY_MAX_BYTES", 150_000_000_000)
+SELF_MANAGED_REPLAY_REQUESTS_PER_MINUTE = _self_managed_capacity("SELF_MANAGED_REPLAY_REQUESTS_PER_MINUTE", 100)
+SELF_MANAGED_REPLAY_REQUESTS_PER_HOUR = _self_managed_capacity("SELF_MANAGED_REPLAY_REQUESTS_PER_HOUR", 400)
+
+
+SELF_MANAGED_CLICKHOUSE_CLUSTER = SELF_MANAGED_LOCAL_FEATURES and get_from_env(
+    "SELF_MANAGED_CLICKHOUSE_CLUSTER", False, type_cast=str_to_bool
+)
+
+SELF_MANAGED_SHARD_LOGS_AND_TRACES = SELF_MANAGED_CLICKHOUSE_CLUSTER and get_from_env(
+    "SELF_MANAGED_SHARD_LOGS_AND_TRACES", False, type_cast=str_to_bool
+)
+
+SELF_MANAGED_EVENTS_SINGLE_WRITE = SELF_MANAGED_LOCAL_FEATURES and get_from_env(
+    "SELF_MANAGED_EVENTS_SINGLE_WRITE", False, type_cast=str_to_bool
+)
+
 if DEBUG:
     # rebase_migration command
     INSTALLED_APPS.append("django_linear_migrations")
@@ -274,8 +308,13 @@ if DEBUG:
 # Append Enterprise Edition as an app if available
 try:
     from ee.apps import EnterpriseConfig  # noqa: F401
-except ImportError:
-    pass
+except ModuleNotFoundError as error:
+    if error.name not in {"ee", "ee.apps"}:
+        raise
+    if SELF_MANAGED_LOCAL_FEATURES:
+        INSTALLED_APPS.extend(
+            ["posthog.local_access.apps.LocalAccessConfig", "posthog.platform_admin.apps.PlatformAdminConfig"]
+        )
 else:
     INSTALLED_APPS.append("ee.apps.EnterpriseConfig")
 
@@ -1482,6 +1521,13 @@ AI_GATEWAY_INTERNAL_TOKEN = get_from_env("AI_GATEWAY_INTERNAL_TOKEN", "")
 # secret. Unset, every gateway client builder raises. Local dev defaults to the sibling
 # Go gateway and the key `bin/setup-gateway-e2e` registers.
 _LOCAL_AI_GATEWAY = DEBUG and not TEST
+SELF_MANAGED_AI_PROVIDER = get_from_env("SELF_MANAGED_AI_PROVIDER", "") if SELF_MANAGED_LOCAL_FEATURES else ""
+SELF_MANAGED_AI_MODEL = get_from_env("SELF_MANAGED_AI_MODEL", "") if SELF_MANAGED_LOCAL_FEATURES else ""
+SELF_MANAGED_AI_ROUTES = get_list(get_from_env("SELF_MANAGED_AI_ROUTES", "")) if SELF_MANAGED_LOCAL_FEATURES else []
+if any(
+    not re.fullmatch(r"(?:qwen|deepseek|zhipu|openai):[A-Za-z0-9_.-]{1,96}", route) for route in SELF_MANAGED_AI_ROUTES
+):
+    raise ImproperlyConfigured("Use provider:model pairs in SELF_MANAGED_AI_ROUTES.")
 AI_GATEWAY_URL = get_from_env("AI_GATEWAY_URL", "http://localhost:8080/v1" if _LOCAL_AI_GATEWAY else "")
 AI_GATEWAY_API_KEY = get_from_env(
     "AI_GATEWAY_API_KEY", "phs_localgatewaye2elocalgatewaye2e0001" if _LOCAL_AI_GATEWAY else ""
@@ -1609,7 +1655,9 @@ MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER = get_from_env(
 
 # The catalog sync probes every catalog server over the network, so CI jobs that start a
 # Celery worker turn it off to keep test runs from reaching third-party hosts.
-MCP_CATALOG_SYNC_ON_WORKER_READY: bool = get_from_env("MCP_CATALOG_SYNC_ON_WORKER_READY", True, type_cast=str_to_bool)
+MCP_CATALOG_SYNC_ON_WORKER_READY: bool = get_from_env(
+    "MCP_CATALOG_SYNC_ON_WORKER_READY", not SELF_MANAGED_LOCAL_FEATURES, type_cast=str_to_bool
+)
 
 AEO_ANTHROPIC_MODEL = get_from_env("AEO_ANTHROPIC_MODEL", "claude-sonnet-5")
 # Setup's site research and prompt writing. A faster model than the Claude engine's, since a person waits on it.

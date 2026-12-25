@@ -34,6 +34,7 @@ import { BillingHelpCta } from './BillingHelpCta'
 import { BillingHero } from './BillingHero'
 import { BillingNoAccess } from './BillingNoAccess'
 import { BillingProduct } from './BillingProduct'
+import { BillingScene } from './BillingScene'
 import { BillingSummary } from './BillingSummary'
 import { CreditCTAHero } from './CreditCTAHero'
 import { StripePortalButton } from './StripePortalButton'
@@ -43,7 +44,11 @@ const HedgehogJudge = pngHoggie(judge)
 const HedgehogStar = pngHoggie(star)
 
 export const scene: SceneExport = {
-    component: Billing,
+    component: () => (
+        <BillingScene>
+            <Billing />
+        </BillingScene>
+    ),
     logic: billingLogic,
 }
 
@@ -65,7 +70,7 @@ export function Billing(): JSX.Element {
         isBillingManagedByVercel,
     } = useValues(billingLogic)
     const { reportBillingShown } = useActions(billingLogic)
-    const { preflight, isCloudOrDev } = useValues(preflightLogic)
+    const { preflight } = useValues(preflightLogic)
     const { openSupportForm } = useActions(supportLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     const { location, searchParams } = useValues(router)
@@ -93,10 +98,6 @@ export function Billing(): JSX.Element {
             reportBillingShown()
         }
     }, [!!billing]) // oxlint-disable-line react-hooks/exhaustive-deps
-
-    if (preflight && !isCloudOrDev) {
-        router.actions.push(urls.default())
-    }
 
     if ((!billing && billingLoading) || couponsOverviewLoading) {
         return (

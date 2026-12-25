@@ -26,6 +26,21 @@ describe('aiShellLogic', () => {
 
     describe('isMaxAvailable selector', () => {
         it.each([
+            {
+                realm: 'a private gateway without cloud provider keys',
+                preflight: { cloud: false, self_managed_ai_provider: 'Qwen' },
+                expected: true,
+            },
+            {
+                realm: 'a private deployment with local history and queries only',
+                preflight: {
+                    cloud: false,
+                    self_managed_ai_provider: null,
+                    anthropic_available: false,
+                    openai_available: false,
+                },
+                expected: true,
+            },
             { realm: 'a not-yet-loaded preflight', preflight: null, expected: true },
             { realm: 'PostHog Cloud', preflight: { cloud: true }, expected: true },
             {

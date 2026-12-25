@@ -194,6 +194,7 @@ from posthog.clickhouse.query_tagging import (
     is_known_product_tag,
     tag_queries,
 )
+from posthog.cloud_utils import uses_local_access
 from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.errors import QueryErrorCategory, classify_query_error, clickhouse_error_type
@@ -2590,7 +2591,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
 
     @cached_property
     def _property_usage_tracking_enabled(self) -> bool:
-        return self._team_flag_enabled_locally(PROPERTY_USAGE_TRACKING_FLAG)
+        return uses_local_access() or self._team_flag_enabled_locally(PROPERTY_USAGE_TRACKING_FLAG)
 
     def _counts_as_definition_usage(self, query_run: QueryRun) -> bool:
         if query_run.is_warming:

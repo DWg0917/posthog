@@ -17,9 +17,10 @@ from posthog.models import Organization, Team
 
 from products.signals.backend.trial.limits import STANDARD_TRIAL_LIMITS, TrialLimits
 
-from ee.billing.billing_manager import BillingManager
-from ee.billing.billing_types import CustomerInfo, CustomerProduct
-from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, is_team_limited
+if settings.EE_AVAILABLE:
+    from ee.billing.billing_manager import BillingManager
+    from ee.billing.billing_types import CustomerInfo, CustomerProduct
+    from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, is_team_limited
 
 logger = structlog.get_logger(__name__)
 
@@ -78,7 +79,7 @@ class TrialBilling:
             return None
 
     def status(self) -> TrialBillingStatus:
-        if self.organization.is_active is not True:
+        if not settings.EE_AVAILABLE or self.organization.is_active is not True:
             return TrialBillingStatus(ready=False, continuation=TrialContinuation.UNAVAILABLE)
         customer = cast(
             CustomerInfo,
@@ -132,6 +133,8 @@ class TrialBilling:
 
 
 def trial_billing_status(team: Team, *, use_cache: bool = False) -> TrialBillingStatus:
+    if not settings.EE_AVAILABLE:
+        return TrialBillingStatus(ready=False, continuation=TrialContinuation.UNAVAILABLE)
     # A DEBUG stack has no billing service, so treat the organization as a fresh unpaid customer.
     if settings.DEBUG:
         return TrialBillingStatus(ready=True, continuation=TrialContinuation.PAYMENT)

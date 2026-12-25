@@ -5,13 +5,17 @@ from pydantic import BaseModel, Field
 
 from posthog.dataclasses import frozen
 from posthog.models import Team, User
+from posthog.settings import EE_AVAILABLE
 
 from products.messaging.backend.facade.api import EmailTemplateSummary
 from products.workflows.backend.facade.contracts import LifecycleStage, OutlineKind
 from products.workflows.backend.services.data_suggestions.llm import invoke_structured
 from products.workflows.backend.services.hog_flow_templates import StepTemplate
 
-from ee.hogai.utils.untrusted import as_untrusted_data
+if EE_AVAILABLE:
+    from ee.hogai.utils.untrusted import as_untrusted_data
+else:
+    from posthog.llm.local_context import as_untrusted_data
 
 MAX_PLANNED_STEPS = 20
 

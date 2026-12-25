@@ -15,6 +15,7 @@ from posthog.cloud_utils import get_cached_instance_license
 from posthog.dataclasses import frozen
 from posthog.models.user import User
 from posthog.ph_client import feature_enabled_or_false, get_feature_flag_or_none
+from posthog.settings import EE_AVAILABLE
 
 from products.tasks.backend.facade.contracts import DesktopAccessReason
 from products.tasks.backend.logic.services.desktop_gateway_token import best_customer_trust_score
@@ -24,12 +25,13 @@ from products.tasks.backend.metrics import (
     observe_desktop_access_flag_unresolved,
 )
 
-from ee.billing.billing_manager import (
-    BillingManager,
-    FundingStatusUnavailable,
-    OrganizationFundingStatus,
-    PrepaidCreditState,
-)
+if EE_AVAILABLE:
+    from ee.billing.billing_manager import (
+        BillingManager,
+        FundingStatusUnavailable,
+        OrganizationFundingStatus,
+        PrepaidCreditState,
+    )
 
 if TYPE_CHECKING:
     from posthog.models.organization import Organization
@@ -66,6 +68,8 @@ class DesktopAccessDecision(StrEnum):
 
 
 def _get_funding_status(user: User, organization: "Organization") -> OrganizationFundingStatus:
+    if not EE_AVAILABLE:
+        raise DesktopAccessResolutionError("This deployment does not use hosted Desktop funding.")
     try:
         return BillingManager(get_cached_instance_license(), user).get_funding_status(organization)
     except FundingStatusUnavailable as error:

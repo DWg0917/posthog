@@ -73,8 +73,11 @@ class OrganizationDomainManager(models.Manager):
 
         candidate_sso_enforcement = query["sso_enforcement"]
 
-        available_product_features = query["organization__available_product_features"] or []
-        available_product_feature_keys = [feature["key"] for feature in available_product_features]
+        local = Organization.local_catalog()
+        available_product_features = (
+            local if local is not None else query["organization__available_product_features"] or []
+        )
+        available_product_feature_keys = {feature.get("key") for feature in available_product_features if feature}
         # Check organization has a license to enforce SSO
         if AvailableFeature.SSO_ENFORCEMENT not in available_product_feature_keys:
             logger.warning(
@@ -160,9 +163,7 @@ class OrganizationDomain(ModelActivityMixin, UUIDTModel):
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name="domains")
     domain = models.CharField(max_length=128, unique=True)
     verification_challenge = models.CharField(max_length=128, default=generate_verification_challenge)
-    verified_at = models.DateTimeField(
-        null=True, blank=True, default=None
-    )  # verification (through DNS) is only used for PostHog Cloud; on self-hosted we take all domains as verified
+    verified_at = models.DateTimeField(null=True, blank=True, default=None)
     last_verification_retry = models.DateTimeField(null=True, blank=True, default=None)
     jit_provisioning_enabled = models.BooleanField(
         default=False

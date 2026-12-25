@@ -28,9 +28,9 @@ from products.subscriptions.backend.facade.contracts import (
     SubscriptionRef,
     SubscriptionSummaryRecord,
 )
+from products.subscriptions.backend.logic.report_prompts import LOCAL_REPORT_STATE, get_ai_query_plan_status
 from products.subscriptions.backend.models.subscription import Subscription, SubscriptionDelivery
 from products.subscriptions.backend.models.subscription_context import SubscriptionContext
-from products.subscriptions.backend.temporal.ai_subscription.spec_generator import get_ai_query_plan_status
 
 from .visibility import viewable_deliveries, viewable_subscriptions
 
@@ -162,7 +162,9 @@ def delivery_record(delivery: SubscriptionDelivery) -> SubscriptionDeliveryRecor
         target_type=delivery.target_type,
         target_value=delivery.target_value,
         exported_asset_ids=tuple(delivery.exported_asset_ids),
-        content_snapshot=delivery.content_snapshot,
+        content_snapshot={k: v for k, v in delivery.content_snapshot.items() if k != LOCAL_REPORT_STATE}
+        if isinstance(delivery.content_snapshot, dict)
+        else delivery.content_snapshot,
         recipient_results=delivery.recipient_results,
         status=delivery.status,
         error=delivery.error,

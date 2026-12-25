@@ -1,0 +1,21 @@
+{% load platform_ui %}
+<div class="ledger">
+{% for entry in records %}
+    <details>
+        <summary>
+            <span class="when">{{ entry.created_at|date:"Y-m-d H:i:s" }}</span>
+            <span class="event">{{ entry.operation|action_name }}</span>
+            <span>{{ entry.target }}</span>
+            <span class="muted">{% if entry.actor_id %}账号 #{{ entry.actor_id }}{% else %}部署命令{% endif %}</span>
+            <span class="muted">{{ entry.reason }}</span>
+        </summary>
+        <div class="log-body">
+            <div class="split">
+                <div><b>变更前</b>{% for v in entry.before|readable %}<p>{{ v }}</p>{% empty %}<p>无</p>{% endfor %}</div>
+                <div><b>变更后</b>{% for v in entry.after|readable %}<p>{{ v }}</p>{% empty %}<p>无</p>{% endfor %}</div>
+            </div>
+            <small>请求编号　{{ entry.request_id }}{% if entry.organization_id %}　企业编号　{{ entry.organization_id }}{% endif %}</small>
+        </div>
+    </details>
+{% empty %}<p class="empty">没有匹配的操作记录。</p>{% endfor %}
+</div>

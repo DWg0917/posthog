@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+build="$(mktemp -d)"
+trap 'rm -f "$build/installer"; rmdir "$build"' EXIT
+go build -C bin/compact-installer -o "$build/installer" .
+"$build/installer" "$@"

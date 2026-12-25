@@ -14,15 +14,19 @@ from temporalio import activity, exceptions, workflow
 from temporalio.common import RetryPolicy
 
 from posthog.storage.customer_s3 import AWSCredentials
+from posthog.sync import database_sync_to_async
 from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.logger import get_logger, get_write_only_logger
 
+from products.batch_exports.backend.logic.local_storage import LocalDownloadStorage, local_exports_enabled
 from products.batch_exports.backend.models.batch_export import BatchExportFileDownload, BatchExportRun
 from products.batch_exports.backend.service import BatchExportInsertInputs, FileDownloadBatchExportInputs
 from products.batch_exports.backend.temporal.batch_exports import (
     DataInterval,
+    FinishBatchExportRunInputs,
     StartBatchExportRunInputs,
+    finish_batch_export_run,
     get_data_interval,
     is_over_billing_limit_error,
     start_batch_export_run,
@@ -177,10 +181,35 @@ class GenerateFileDownloadsInputs:
 FileDownloadIds = list[uuid.UUID]
 
 
+async def _generate_local_downloads(inputs: GenerateFileDownloadsInputs) -> FileDownloadIds:
+    storage = LocalDownloadStorage(
+        bucket=inputs.s3_bucket.name, export_id=inputs.batch_export_id, run_id=inputs.batch_export_run_id
+    )
+    files: dict[str, dt.datetime] = {}
+    keys = set(inputs.keys)
+    for key in keys:
+        storage.validate_key(key)
+    async with storage.client() as client:
+
+        async def inspect_file(key: str) -> None:
+            metadata = await client.head_object(Bucket=storage.bucket, Key=key)
+            expiry = parse_expiration(metadata.get("Expiration"))
+            deadline = metadata["LastModified"] + dt.timedelta(days=1)
+            files[key] = min(expiry, deadline) if expiry else deadline
+
+        async with asyncio.TaskGroup() as tasks:
+            for key in keys:
+                tasks.create_task(inspect_file(key))
+
+    return await database_sync_to_async(storage.publish)(inputs.team_id, files)
+
+
 @activity.defn
 async def generate_file_downloads(inputs: GenerateFileDownloadsInputs) -> FileDownloadIds:
     """Generate file downloads for given keys."""
     async with Heartbeater():
+        if local_exports_enabled():
+            return await _generate_local_downloads(inputs)
         existing = [
             file_download
             async for file_download in BatchExportFileDownload.objects.filter(
@@ -204,8 +233,9 @@ async def generate_file_downloads(inputs: GenerateFileDownloadsInputs) -> FileDo
             aws_secret_access_key=credentials.aws_secret_access_key,
             aws_session_token=credentials.aws_session_token,
         )
+        client = session.client("s3")
 
-        async with session.client("s3") as s3:
+        async with client as s3:
 
             async def create_file_download(key: str):
                 object = await s3.head_object(Bucket=inputs.s3_bucket.name, Key=key)
@@ -258,7 +288,7 @@ async def export_to_file_download_bucket_with_temporary_credentials(inputs: Expo
             prefix = FILE_DOWNLOAD_UNBOUNDED_PREFIX.format(
                 batch_export_id=inputs.batch_export.batch_export_id, batch_export_run_id=run_id
             )
-            run = await BatchExportRun.objects.aget(
+            run = await database_sync_to_async(BatchExportRun.objects.get)(
                 id=run_id, batch_export_on_demand__team_id=inputs.batch_export.team_id
             )
             file_name_prefix = f"export-{run.created_at.astimezone(dt.UTC):%Y-%m-%dT%H-%M-%SZ}"
@@ -293,6 +323,14 @@ async def export_to_file_download_bucket_with_temporary_credentials(inputs: Expo
             legacy_parquet_extension=False,
             on_demand=inputs.batch_export.on_demand,
         )
+        if local_exports_enabled():
+            target = LocalDownloadStorage(
+                bucket=inputs.s3_bucket.name,
+                export_id=str(inputs.batch_export.batch_export_id),
+                run_id=str(inputs.batch_export.run_id),
+            )
+            return await insert_into_s3_from_stage(s3_insert_inputs, target, file_name_prefix=file_name_prefix)
+
         # Minting the first credentials calls AWS STS, and this activity heartbeats every 10 seconds,
         # so the call runs under the heartbeater rather than ahead of it.
         resolved_credentials = ResolvedS3Credentials(
@@ -434,27 +472,48 @@ class FileDownloadBatchExportWorkflow(PostHogWorkflow):
         if result.error is not None or not isinstance(result, S3BatchExportResult):
             return FileDownloadBatchExportResult(records_completed=0, bytes_exported=0, error=result.error)
 
-        file_downloads = await workflow.execute_activity(
-            generate_file_downloads,
-            GenerateFileDownloadsInputs(
-                team_id=inputs.team_id,
-                batch_export_id=inputs.batch_export_id,
-                batch_export_run_id=run_id,
-                s3_bucket=S3Bucket(
-                    name=settings.BATCH_EXPORTS_FILE_DOWNLOAD_BUCKET,
-                    region=settings.BATCH_EXPORTS_FILE_DOWNLOAD_REGION,
+        local_download = local_exports_enabled() and workflow.patched("self-managed-download-publication-v1")
+        try:
+            file_downloads = await workflow.execute_activity(
+                generate_file_downloads,
+                GenerateFileDownloadsInputs(
+                    team_id=inputs.team_id,
+                    batch_export_id=inputs.batch_export_id,
+                    batch_export_run_id=run_id,
+                    s3_bucket=S3Bucket(
+                        name=settings.BATCH_EXPORTS_FILE_DOWNLOAD_BUCKET,
+                        region=settings.BATCH_EXPORTS_FILE_DOWNLOAD_REGION,
+                    ),
+                    keys=tuple(result.files_uploaded),
+                    aws_role_arn=settings.BATCH_EXPORTS_FILE_DOWNLOAD_ROLE_ARN,
                 ),
-                keys=tuple(result.files_uploaded),
-                aws_role_arn=settings.BATCH_EXPORTS_FILE_DOWNLOAD_ROLE_ARN,
-            ),
-            start_to_close_timeout=dt.timedelta(minutes=5),
-            heartbeat_timeout=dt.timedelta(seconds=10),
-            retry_policy=RetryPolicy(
-                initial_interval=dt.timedelta(seconds=1),
-                maximum_interval=dt.timedelta(seconds=60),
-                maximum_attempts=3,
-            ),
-        )
+                start_to_close_timeout=dt.timedelta(minutes=5),
+                heartbeat_timeout=dt.timedelta(seconds=10),
+                retry_policy=RetryPolicy(
+                    initial_interval=dt.timedelta(seconds=1),
+                    maximum_interval=dt.timedelta(seconds=60),
+                    maximum_attempts=8 if local_download else 3,
+                ),
+            )
+        except exceptions.ActivityError as error:
+            if local_download and not exceptions.is_cancelled_exception(error):
+                await workflow.execute_activity(
+                    finish_batch_export_run,
+                    FinishBatchExportRunInputs(
+                        id=run_id,
+                        team_id=inputs.team_id,
+                        batch_export_id=inputs.batch_export_id,
+                        on_demand=on_demand,
+                        status=BatchExportRun.Status.FAILED,
+                        latest_error="Could not prepare the download. Start a new export.",
+                    ),
+                    start_to_close_timeout=dt.timedelta(minutes=5),
+                    retry_policy=RetryPolicy(
+                        maximum_interval=dt.timedelta(seconds=60),
+                        non_retryable_error_types=["NotNullViolation", "IntegrityError", "ValueError"],
+                    ),
+                )
+            raise
 
         return FileDownloadBatchExportResult(
             records_completed=result.records_completed,

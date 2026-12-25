@@ -23,6 +23,7 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import ImageSizeSerializer
 from posthog.api.utils import action
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded, ConcurrencySlot, RateLimit
+from posthog.cloud_utils import uses_local_access
 from posthog.event_usage import EventSource, get_event_source, groups
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import Team, User
@@ -240,7 +241,12 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
                 }
             )
 
-        if is_full_video_export:
+        if is_full_video_export and uses_local_access():
+            get_organization = self.context.get("get_organization")
+            if get_organization is None or not get_organization().is_feature_available("recordings_file_export"):
+                raise PermissionDenied("Your plan does not include video exports.")
+
+        if is_full_video_export and not uses_local_access():
             # Calculate the start of the current month
             current_time = now()
             start_of_month = current_time.replace(day=1, hour=0, minute=0, second=0, microsecond=0)

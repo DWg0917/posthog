@@ -31,6 +31,7 @@ from posthog.api.product_tours import product_tours
 from posthog.api.scim import views as scim_views
 from posthog.api.sdk_health import sdk_health
 from posthog.api.two_factor_qrcode import CacheAwareQRGeneratorView
+from posthog.cloud_utils import uses_local_access
 from posthog.ee_urls import ee_urlpatterns
 from posthog.frontend_views import app_context, device_approval_page, home, home_with_region_redirect
 from posthog.ingress.github.provider import build_github_provider
@@ -104,6 +105,13 @@ from .views import (
 # One view for both paths, so the provider is built once per process rather than once per route.
 github_app_webhook = build_webhook_view(build_github_provider("posthog"))
 
+local_identity_routes = []
+if uses_local_access():
+    from posthog.api.sso import saml_metadata_view
+
+    local_identity_routes.append(opt_slash_path("api/saml/metadata", saml_metadata_view, name="saml_metadata"))
+    local_identity_routes.append(path("platform/", include("posthog.platform_admin.urls")))
+
 urlpatterns = [
     path("api/livestream/authorize/", LivestreamAuthorizationView.as_view(), name="livestream-authorize"),
     # EU spend must precede both the API router and the API fallback.
@@ -147,6 +155,7 @@ urlpatterns = [
     opt_slash_path(r"(?:project/\d+/)?_app_context", app_context),
     # ee
     *ee_urlpatterns,
+    *local_identity_routes,
     path("scim/v2/<str:scim_slug>/Users", csrf_exempt(scim_views.SCIMUsersView.as_view()), name="scim_users"),
     path(
         "scim/v2/<str:scim_slug>/Users/<int:user_id>",

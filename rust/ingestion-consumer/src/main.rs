@@ -33,6 +33,7 @@ use ingestion_consumer::consumer::IngestionConsumer;
 use ingestion_consumer::debug_recorder::{
     BatcherLoad, DebugLoad, DebugRecorder, DebugState, GovernorLoad, RoutingDebug, WorkerStatus,
 };
+use ingestion_consumer::docker_dns::DockerDnsDiscovery;
 use ingestion_consumer::grpc_transport::{GrpcPort, GrpcTransport};
 use ingestion_consumer::registry_config::WorkerRegistryConfig;
 use ingestion_consumer::startup_gate::{wait_for_peer_list, ConsumerReadiness};
@@ -249,7 +250,7 @@ async fn async_main(config: Config) -> Result<()> {
     };
 
     // Build the worker health registry empty; the discovery provider below
-    // populates it (statically from config, or dynamically from EndpointSlices).
+    // populates it from static configuration or a dynamic membership source.
     let registry_config = WorkerRegistryConfig::from(&config);
     let mut registry = WorkerRegistry::new(&[], registry_config);
     if let Some(recorder) = &debug_recorder {
@@ -336,8 +337,6 @@ async fn async_main(config: Config) -> Result<()> {
         debug_recorder.clone(),
     );
 
-    // Select the worker discovery provider and start it (static applies the
-    // configured list immediately; endpointslice watches and keeps in sync).
     let discovery: Box<dyn WorkerDiscovery> = match config.worker_discovery_mode {
         DiscoveryMode::Static => {
             let urls = config.worker_urls();
@@ -346,6 +345,7 @@ async fn async_main(config: Config) -> Result<()> {
             }
             Box::new(StaticDiscovery::new(urls))
         }
+        DiscoveryMode::DockerDns => Box::new(DockerDnsDiscovery::from_config(&config)?),
         DiscoveryMode::EndpointSlice => {
             if config.worker_service_name.is_empty() {
                 anyhow::bail!("WORKER_SERVICE_NAME is required for endpointslice discovery");
@@ -556,9 +556,9 @@ async fn async_main(config: Config) -> Result<()> {
     // For dynamic discovery, wait for the first workers before consuming so the
     // first batch has somewhere to route. Readiness stays 503 until the gate
     // opens below; the server above keeps the probes answering during the wait.
-    if config.worker_discovery_mode == DiscoveryMode::EndpointSlice {
-        info!("Waiting for the first workers from EndpointSlice discovery");
-        while registry.worker_count() == 0 {
+    if config.worker_discovery_mode != DiscoveryMode::Static {
+        info!(mode = ?config.worker_discovery_mode, "Waiting for the first workers");
+        while registry.healthy_workers().is_empty() {
             tokio::select! {
                 _ = consumer_handle.shutdown_recv() => {
                     info!("Shutdown received while waiting for worker discovery");

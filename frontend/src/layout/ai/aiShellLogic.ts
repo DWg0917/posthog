@@ -125,15 +125,15 @@ export const aiShellLogic = kea<aiShellLogicType>([
         ],
     }),
     selectors({
-        // On Cloud/dev both provider keys are always present. A self-hosted instance needs both keys:
-        // the agent runs on Anthropic, and the conversation title comes from OpenAI. Without the title
-        // the conversation API returns 404 for the new chat, so one key alone still breaks the chat.
-        // A not-yet-loaded preflight (null) counts as available, so the "set the keys" state does not
-        // flash before preflight resolves.
+        // Private deployments keep history and local event reports available even when the provider is null.
+        // Leave chat available during preflight to avoid flashing a setup message.
         isMaxAvailable: [
             (s) => [s.isCloudOrDev, s.preflight],
             (isCloudOrDev: boolean | undefined, preflight: PreflightStatus | null): boolean =>
-                !preflight || !!isCloudOrDev || (!!preflight.anthropic_available && !!preflight.openai_available),
+                !preflight ||
+                preflight.self_managed_ai_provider !== undefined ||
+                !!isCloudOrDev ||
+                (!!preflight.anthropic_available && !!preflight.openai_available),
         ],
         // Tasks run on Anthropic and are titled through the gateway with a text fallback, so unlike the
         // legacy chat they need no OpenAI key.

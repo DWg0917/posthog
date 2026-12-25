@@ -1,3 +1,4 @@
+import { useValues } from 'kea'
 import type { ReactElement, ReactNode } from 'react'
 
 import { IconLineGraph, IconPulse, IconTrending, IconWarning } from '@posthog/icons'
@@ -10,6 +11,7 @@ import { LemonInput } from 'lib/lemon-ui/LemonInput'
 import { LemonSelect } from 'lib/lemon-ui/LemonSelect'
 import { LemonSwitch } from 'lib/lemon-ui/LemonSwitch'
 import { LemonTextArea } from 'lib/lemon-ui/LemonTextArea'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 
 import { SubscriptionAIPromptMaxLength } from '~/queries/schema/schema-general'
 import type { SubscriptionType } from '~/types'
@@ -131,6 +133,8 @@ export function AiPromptFields({
     onSelectAnalysisWindow,
     onSelectExample,
 }: AiPromptFieldsProps): JSX.Element {
+    const { preflight } = useValues(preflightLogic)
+    const provider = preflight?.self_managed_ai_provider
     const showExamples = shouldShowAiPromptExamples(prompt)
     const analysisWindowClassName = compactAnalysisWindow ? 'w-80 max-w-full' : undefined
 
@@ -144,7 +148,11 @@ export function AiPromptFields({
             <LemonField
                 name="prompt"
                 label="What do you want to know?"
-                help="We'll use this question to surface the right information in each report."
+                help={
+                    provider
+                        ? `${provider} receives your question, event names, aggregate counts, and summaries of any insights you select.`
+                        : "We'll use this question to surface the right information in each report."
+                }
             >
                 <LemonTextArea
                     placeholder="e.g. Which events grew the most week-over-week? Highlight any unusual spikes."

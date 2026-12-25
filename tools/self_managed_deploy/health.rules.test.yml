@@ -1,0 +1,203 @@
+rule_files:
+    - health.rules.yml
+evaluation_interval: 1m
+tests:
+    - interval: 1m
+      input_series:
+          - series: 'up{job="posthog-node",instance="data"}'
+            values: '1+0x14'
+          - series: 'posthog_cluster_sample_timestamp_seconds{job="posthog-node",instance="data"}'
+            values: '0+0x14'
+          - series: 'posthog_cluster_ok{job="posthog-node",instance="data"}'
+            values: '1 0 0 0 1+0x10'
+          - series: 'posthog_cluster_consumers_personhog_writer_lag{job="posthog-node",instance="data"}'
+            values: '1 1 -1 50110+1x11'
+          - series: 'posthog_cluster_consumers_group1_lag{job="posthog-node",instance="data"}'
+            values: '60000 1+0x13'
+          - series: 'posthog_cluster_arp_entries{job="posthog-node",instance="data"}'
+            values: '10+0x14'
+          - series: 'posthog_cluster_arp_limit{job="posthog-node",instance="data"}'
+            values: '1024+0x14'
+          - series: 'posthog_cluster_arp_overflows_total{job="posthog-node",instance="data"}'
+            values: '3 3 4+0x12'
+          - series: 'posthog_cluster_clickhouse_max_used_percent{job="posthog-node",instance="data"}'
+            values: '80+0x14'
+          - series: 'posthog_cluster_clickhouse_read_fallback_shards{job="posthog-node",instance="data"}'
+            values: '1+0x14'
+          - series: 'posthog_cluster_seaweedfs_growth_nodes{job="posthog-node",instance="data"}'
+            values: '2+0x14'
+      alert_rule_test:
+          - eval_time: 3m
+            alertname: PostHogCheckFailed
+            exp_alerts:
+                - exp_labels:
+                      job: posthog-node
+                      instance: data
+                      severity: critical
+                  exp_annotations:
+                      summary: Inspect the failing PostHog service checks and probe errors.
+          - eval_time: 2m
+            alertname: PostHogCheckFailed
+            exp_alerts: []
+          - eval_time: 8m
+            alertname: PostHogProbeMissing
+            exp_alerts:
+                - exp_labels:
+                      job: posthog-node
+                      instance: data
+                      severity: critical
+                  exp_annotations:
+                      summary: Check the PostHog health collector and scrape targets.
+          - eval_time: 7m
+            alertname: PostHogProbeMissing
+            exp_alerts: []
+          - eval_time: 13m
+            alertname: PostHogConsumerBacklog
+            exp_alerts:
+                - exp_labels:
+                      job: posthog-node
+                      instance: data
+                      severity: warning
+                      consumer: personhog_writer
+                  exp_annotations:
+                      summary: Check sustained Kafka lag for personhog_writer.
+          - eval_time: 12m
+            alertname: PostHogConsumerBacklog
+            exp_alerts: []
+          - eval_time: 5m
+            alertname: PostHogDiskPressure
+            exp_alerts:
+                - exp_labels:
+                      job: posthog-node
+                      instance: data
+                      severity: warning
+                  exp_annotations:
+                      summary: Check ClickHouse free space, merges and retention.
+          - eval_time: 4m
+            alertname: PostHogDiskPressure
+            exp_alerts: []
+          - eval_time: 5m
+            alertname: PostHogVolumeCapacity
+            exp_alerts:
+                - exp_labels:
+                      job: posthog-node
+                      instance: data
+                      severity: warning
+                  exp_annotations:
+                      summary: Inspect SeaweedFS free volume slots on each node.
+          - eval_time: 4m
+            alertname: PostHogVolumeCapacity
+            exp_alerts: []
+          - eval_time: 2m
+            alertname: PostHogNeighborPressure
+            exp_alerts:
+                - exp_labels:
+                      job: posthog-node
+                      instance: data
+                      severity: warning
+                  exp_annotations:
+                      summary: Check the IPv4 neighbor table for failed insertions.
+          - eval_time: 1m
+            alertname: PostHogNeighborPressure
+            exp_alerts: []
+          - eval_time: 10m
+            alertname: PostHogReplicaFallback
+            exp_alerts:
+                - exp_labels:
+                      job: posthog-node
+                      instance: data
+                      severity: warning
+                  exp_annotations:
+                      summary: Check ClickHouse routing and preferred replica recovery.
+          - eval_time: 9m
+            alertname: PostHogReplicaFallback
+            exp_alerts: []
+          - eval_time: 6m
+            alertname: PostHogCheckFailed
+            exp_alerts: []
+    - interval: 1m
+      input_series:
+          - series: 'up{job="posthog-node",instance="app"}'
+            values: '1+0x4'
+      alert_rule_test:
+          - eval_time: 3m
+            alertname: PostHogProbeMissing
+            exp_alerts:
+                - exp_labels:
+                      job: posthog-node
+                      instance: app
+                      severity: critical
+                  exp_annotations:
+                      summary: Check the PostHog health collector and scrape targets.
+    - interval: 1m
+      input_series:
+          - series: 'up{job="posthog-node",instance="future"}'
+            values: '1+0x4'
+          - series: 'posthog_cluster_sample_timestamp_seconds{job="posthog-node",instance="future"}'
+            values: '900+60x4'
+          - series: 'posthog_cluster_ok{job="posthog-node",instance="future"}'
+            values: '1+0x4'
+          - series: 'up{job="posthog-node",instance="partial"}'
+            values: '1+0x4'
+          - series: 'posthog_cluster_sample_timestamp_seconds{job="posthog-node",instance="partial"}'
+            values: '0+60x4'
+      alert_rule_test:
+          - eval_time: 3m
+            alertname: PostHogProbeMissing
+            exp_alerts:
+                - exp_labels:
+                      job: posthog-node
+                      instance: future
+                      severity: critical
+                  exp_annotations:
+                      summary: Check the PostHog health collector and scrape targets.
+                - exp_labels:
+                      job: posthog-node
+                      instance: partial
+                      severity: critical
+                  exp_annotations:
+                      summary: Check the PostHog health collector and scrape targets.
+    - interval: 1m
+      input_series: []
+      alert_rule_test:
+          - eval_time: 3m
+            alertname: PostHogProbeMissing
+            exp_alerts:
+                - exp_labels:
+                      job: posthog-node
+                      severity: critical
+                  exp_annotations:
+                      summary: Check the PostHog health collector and scrape targets.
+    - interval: 1m
+      input_series:
+          - series: 'posthog_cluster_data_disk_used_percent{job="posthog-node",instance="kafka"}'
+            values: '80+0x7'
+          - series: 'posthog_cluster_data_disk_used_percent{job="posthog-node",instance="infra"}'
+            values: '79+0x7'
+          - series: 'posthog_cluster_seaweedfs_growth_nodes{job="posthog-node",instance="infra"}'
+            values: '1+0x7'
+          - series: 'posthog_cluster_seaweedfs_expected_growth_nodes{job="posthog-node",instance="infra"}'
+            values: '1+0x7'
+          - series: 'posthog_cluster_seaweedfs_growth_nodes{job="posthog-node",instance="full"}'
+            values: '0+0x7'
+          - series: 'posthog_cluster_seaweedfs_expected_growth_nodes{job="posthog-node",instance="full"}'
+            values: '1+0x7'
+      alert_rule_test:
+          - eval_time: 6m
+            alertname: PostHogVolumeCapacity
+            exp_alerts:
+                - exp_labels:
+                      job: posthog-node
+                      instance: full
+                      severity: warning
+                  exp_annotations:
+                      summary: Inspect SeaweedFS free volume slots on each node.
+          - eval_time: 6m
+            alertname: PostHogDataDiskPressure
+            exp_alerts:
+                - exp_labels:
+                      job: posthog-node
+                      instance: kafka
+                      severity: warning
+                  exp_annotations:
+                      summary: Check the data volume on kafka and its growth rate.

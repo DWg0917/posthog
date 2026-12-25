@@ -2,6 +2,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from itertools import batched
 from uuid import UUID
 
+from django.conf import settings
 from django.db.models import Q
 from django.db.models.functions import TruncDate
 from django.utils import timezone
@@ -17,11 +18,14 @@ from products.signals.backend.rated_usage_models import SignalRatedUsage
 from products.signals.backend.trial.models import SignalTrialGrant
 from products.signals.backend.trial.rated_usage import FrozenGrantAllocation, report_trial_grant, snapshot_rated_usage
 
-from ee.billing.billing_manager import BillingManager
-from ee.billing.billing_types import RatedUsageItem
+if settings.EE_AVAILABLE:
+    from ee.billing.billing_manager import BillingManager
+    from ee.billing.billing_types import RatedUsageItem
 
 
 def _report_day(organization_id: UUID, day: date) -> None:
+    if not settings.EE_AVAILABLE:
+        return
     if day >= timezone.now().date():
         raise ValueError("Rated usage requires a closed UTC day")
     organization = Organization.objects.filter(id=organization_id).first()
@@ -105,6 +109,8 @@ def report_signals_trial_grant(team_id: int, grant_id: str) -> None:
 )
 @skip_team_scope_audit
 def enqueue_signals_rated_usage(day: str | None = None) -> None:
+    if not settings.EE_AVAILABLE:
+        return
     end = datetime.combine(date.fromisoformat(day) + timedelta(days=1) if day else timezone.now().date(), time.min, UTC)
     if end > timezone.now():
         raise ValueError("Rated usage requires a closed UTC day")

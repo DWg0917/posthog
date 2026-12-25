@@ -22,6 +22,7 @@ from posthog.integrations import IntegrationManager, IntegrationRecord
 from posthog.models import User
 from posthog.models.integration import SlackIntegration
 from posthog.models.team.team import Team
+from posthog.settings import EE_AVAILABLE
 from posthog.temporal.oauth import PosthogMcpScopes
 
 from products.cdp.backend.workflow_step_resume import RESULT_STRING_CAP
@@ -56,7 +57,8 @@ from products.tasks.backend.task_profiles import WORKFLOW
 from products.tasks.backend.task_sources import idempotency_key_q, source_q
 from products.tasks.backend.temporal.constants import WORKFLOW_RUN_IDLE_TIMEOUT_SECONDS
 
-from ee.billing.quota_limiting import QuotaResource, is_team_over_credit_budget
+if EE_AVAILABLE:
+    from ee.billing.quota_limiting import QuotaResource, is_team_over_credit_budget
 
 logger = structlog.get_logger(__name__)
 
@@ -467,6 +469,8 @@ def create_workflow_task(
 
 def _team_out_of_ai_credits(team: Team) -> bool:
     """False (fail open) when the bucket can't be read, so a Redis error never blocks every fire."""
+    if not EE_AVAILABLE:
+        return True
     try:
         return is_team_over_credit_budget(team.api_token, QuotaResource.AI_CREDITS)
     except Exception:

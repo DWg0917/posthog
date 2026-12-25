@@ -163,7 +163,10 @@ def region_authenticated_cookie_name() -> str | None:
 def session_age_for_user(user: User) -> int:
     org_id = user.current_organization_id
     if org_id:
-        org_session_age = cache.get(f"org_session_age:{org_id}")
+        if settings.SELF_MANAGED_LOCAL_FEATURES and not settings.EE_AVAILABLE:
+            org_session_age = user.current_organization.session_cookie_age if user.current_organization else None
+        else:
+            org_session_age = cache.get(f"org_session_age:{org_id}")
         if org_session_age is not None:
             return org_session_age
     return settings.SESSION_COOKIE_AGE

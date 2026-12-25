@@ -1,7 +1,12 @@
 from dataclasses import is_dataclass
+from inspect import iscoroutinefunction
 from typing import Any, Optional
 
+from django.conf import settings
+from django.db import close_old_connections
+
 import temporalio.exceptions
+from asgiref.sync import sync_to_async
 from opentelemetry import trace
 from posthoganalytics import api_key, capture_exception
 from temporalio import activity, workflow
@@ -129,6 +134,12 @@ class _PostHogClientActivityInboundInterceptor(ActivityInboundInterceptor):
                 # A pool problem that outlives the retries surfaces as a workflow failure, so a
                 # log here is enough. Capturing would mint an issue per module for one condition.
                 if is_transient_db_error(e):
+                    if settings.configured and settings.SELF_MANAGED_LOCAL_FEATURES and iscoroutinefunction(input.fn):
+                        # Async ORM calls reuse the thread-sensitive executor across attempts, even after promotion.
+                        try:
+                            await sync_to_async(close_old_connections, thread_sensitive=True)()
+                        except Exception:
+                            logger.warning("temporal_database_connection_cleanup_failed", exc_info=True)
                     await logger.awarning(
                         "Transient database error in activity %s, leaving retry to Temporal",
                         activity.info().activity_type,

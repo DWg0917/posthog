@@ -40,6 +40,7 @@ from posthog.schema import (
 from posthog.api.documentation import FeatureFlagFiltersSchemaSerializer
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.tagged_item import BULK_UPDATE_TAGS_MAX_TAGS, TAG_NAME_MAX_LENGTH
+from posthog.settings import EE_AVAILABLE
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
@@ -92,7 +93,10 @@ from products.experiments.backend.facade.llm_metric_templates import TEMPLATE_NA
 from products.feature_flags.backend.api.feature_flag import MinimalFeatureFlagSerializer
 from products.feature_flags.backend.models.feature_flag import FeatureFlag, experiment_eligibility_error
 
-from ee.clickhouse.views.experiment_holdouts import ExperimentHoldoutSerializer
+if EE_AVAILABLE:
+    from ee.clickhouse.views.experiment_holdouts import ExperimentHoldoutSerializer
+else:
+    from products.experiments.backend.presentation.local_holdouts import ExperimentHoldoutSerializer
 
 
 class _ExperimentApiMetricsList(PydanticRootModel):

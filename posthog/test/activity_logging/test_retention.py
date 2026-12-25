@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 
 import time_machine
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 
@@ -35,6 +35,12 @@ class TestActivityLogLookbackWindow(SimpleTestCase):
 
         assert restriction is not None
         self.assertEqual(NOW - restriction.replace(tzinfo=None), timedelta(days=expected_days))
+
+    @override_settings(SELF_MANAGED_LOCAL_FEATURES=True, EE_AVAILABLE=False, CLOUD_DEPLOYMENT=None)
+    def test_local_audit_log_includes_all_retained_rows(self):
+        organization = Organization(available_product_features=[])
+        self.assertTrue(organization.is_feature_available("audit_logs"))
+        self.assertIsNone(get_activity_log_lookback_restriction(organization))
 
     def test_no_entitlement_is_unrestricted(self):
         organization = Organization(available_product_features=[])

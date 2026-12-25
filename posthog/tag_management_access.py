@@ -4,6 +4,7 @@ from django.conf import settings
 
 import posthoganalytics
 
+from posthog.cloud_utils import uses_local_access
 from posthog.exceptions_capture import capture_exception
 from posthog.utils import flag_identity, get_instance_realm
 
@@ -12,7 +13,7 @@ if TYPE_CHECKING:
 
 
 def tag_management_enabled(user: "User", team: "Team", serializer_context: dict[str, Any]) -> bool:
-    if "tag-management" in settings.PERSISTED_FEATURE_FLAGS:
+    if uses_local_access() or "tag-management" in settings.PERSISTED_FEATURE_FLAGS:
         return True
     try:
         from posthog.api.organization import OrganizationSerializer

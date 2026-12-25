@@ -1,0 +1,23 @@
+{
+  "app_addresses": {"app-1": "10.20.0.21", "app-2": "10.20.0.22"},
+  "kafka_retention_ms": 3600000,
+  "kafka_preallocation_mib": 1,
+  "client_cidrs": ["10.20.0.0/16"],
+  "nodes": [
+    {
+      "name": "data-1",
+      "address": "10.20.0.11",
+      "id": 1
+    },
+    {
+      "name": "data-2",
+      "address": "10.20.0.12",
+      "id": 2
+    },
+    {
+      "name": "data-3",
+      "address": "10.20.0.13",
+      "id": 3
+    }
+  ]
+}

@@ -89,6 +89,41 @@ export function shiftMappingsForPrelude(mappings) {
     return `;${mappings}`
 }
 
+// Import maps cannot have a src. A synchronous classic script registers the map before
+// modulepreload, using the current page's nonce while keeping the cached bytes independent of it.
+export function writeStableBootScript(distDir, manifest, boot) {
+    const { imports } = manifest
+    const urls = Object.fromEntries(Object.entries(imports).map(([specifier, file]) => [specifier, `/${file}`]))
+    const source = `(() => {
+    const map = document.createElement('script')
+    map.type = 'importmap'
+    map.nonce = document.currentScript.nonce
+    map.textContent = ${JSON.stringify(JSON.stringify({ imports: urls }))}
+    document.head.appendChild(map)
+    window.ESBUILD_BOOT = function () {
+${boot}
+    }
+})()
+`
+    const file = `importMap-S${shortHash(source)}.js`
+    fs.writeFileSync(path.resolve(distDir, file), source)
+    fs.writeFileSync(
+        path.resolve(distDir, 'stable-chunks-manifest.json'),
+        JSON.stringify({ ...manifest, importMapScript: file })
+    )
+    // The context and preload links must exist before boot. If the cached script never ran,
+    // retry the same stable chunks inline once, without switching to a different build.
+    return `{% if stable_chunks_importmap_script %}
+        if (typeof window.ESBUILD_BOOT === 'function') {
+            window.ESBUILD_BOOT()
+        } else {
+            var retryUrl = new URL(window.location.href)
+            retryUrl.searchParams.set('stable_chunks', 'inline')
+            window.location.replace(retryUrl.toString())
+        }
+    {% else %}${boot}{% endif %}`
+}
+
 export function stableFileName(originalFile, rewrittenSource) {
     const prefix = originalFile.replace(/-[^-./]+\.js$/, '')
     // Only holds because chunkNames/entryNames in common/esbuilder/utils.mjs are `[name]-[hash]` for non-dev builds.
@@ -199,7 +234,7 @@ export function loggedOutSpecifiers(
 
 /**
  * Writes the stable copies and their source maps next to esbuild's output, and returns the
- * manifest the backend reads. `chunks` is the chunk map (scene name -> esbuild chunk hashes) and
+ * manifest the backend reads. The HTML writer finalizes the manifest with the boot script. `chunks` is the chunk map (scene name -> esbuild chunk hashes) and
  * `entrypoints` the absolute paths of the entry files, as `buildOrWatch` returns them. `loggedOut`
  * holds the options for loggedOutSpecifiers. Without it, every page gets the full import map.
  * `sourceDir` holds the build's unminified chunks and their maps, when they are no longer in `dist/`.
@@ -300,8 +335,13 @@ export async function writeStableChunks({
                 loggedOutJs: (preloadManifest?.loggedOutJs || []).map(toStableUrl),
             },
         }
-        fs.writeFileSync(path.resolve(distDir, 'stable-chunks-manifest.json'), JSON.stringify(manifest))
-        return { chunks: stableChunks, entrypoints: stableEntrypoints, eagerCss, manifest }
+        return {
+            chunks: stableChunks,
+            entrypoints: stableEntrypoints,
+            eagerCss,
+            manifest,
+            renderBootScript: (boot) => writeStableBootScript(distDir, manifest, boot),
+        }
     } finally {
         fs.rmSync(rewrittenDir, { recursive: true, force: true })
     }

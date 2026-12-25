@@ -11,6 +11,7 @@ import { LemonModal } from 'lib/lemon-ui/LemonModal'
 import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { LemonTab, LemonTabs } from 'lib/lemon-ui/LemonTabs'
 import { PaginationControl, usePagination } from 'lib/lemon-ui/PaginationControl'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { urls } from 'scenes/urls'
 
@@ -18,7 +19,7 @@ import { SubscriptionResourceType, SubscriptionType } from '~/types'
 
 import { isSubscriptionEnabled } from '../../../scenes/components/SubscriptionsTable'
 import { subscriptionsLogic } from '../subscriptionsLogic'
-import { SubscriptionsLogicProps } from '../utils'
+import { canRunAiReports, SubscriptionsLogicProps } from '../utils'
 import { AIPromptReportsLink, SubscriptionEmptyState, SubscriptionListItem } from './SubscriptionOverviewComponents'
 
 const HedgehogMailbox = pngHoggie(mailboxPng)
@@ -139,8 +140,14 @@ export function TabbedManageSubscriptions({
         subscriptionsLogic(logicProps)
     )
     const { currentOrganization } = useValues(organizationLogic)
-    const aiPromptReportsAvailable =
-        useFeatureFlag('SUBSCRIPTION_AI_PROMPT') && !!currentOrganization?.is_ai_data_processing_approved
+    const { preflight } = useValues(preflightLogic)
+    const aiPromptReportsAvailable = canRunAiReports({
+        aiFlagEnabled: Boolean(useFeatureFlag('SUBSCRIPTION_AI_PROMPT')),
+        aiConsentApproved: Boolean(currentOrganization?.is_ai_data_processing_approved),
+        selfManagedProvider: preflight?.self_managed_ai_provider,
+        isCloud: Boolean(preflight?.cloud),
+        isDebug: Boolean(preflight?.is_debug),
+    })
 
     const isInsightContext = !!insightShortId
 

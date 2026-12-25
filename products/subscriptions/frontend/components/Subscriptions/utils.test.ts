@@ -400,6 +400,21 @@ describe('getAiSubscriptionGate', () => {
 
     it.each([
         [
+            'a configured provider supports reports without the cloud rollout',
+            { isCloud: false, aiFlagEnabled: false, selfManagedProvider: 'DeepSeek' },
+            { aiAllowed: true, showResourceTypeToggle: true, submitBlocked: false },
+        ],
+        [
+            'a missing provider hides reports even with the flag on',
+            { isAiPrompt: true, selfManagedProvider: null },
+            { aiAllowed: false, showResourceTypeToggle: false, submitBlocked: true, showAiFormConsentBanner: false },
+        ],
+        [
+            'a configured provider still requires organization consent',
+            { isAiPrompt: true, aiConsentApproved: false, aiFlagEnabled: false, selfManagedProvider: 'Zhipu AI' },
+            { aiAllowed: false, showResourceTypeToggle: true, submitBlocked: true, showAiFormConsentBanner: true },
+        ],
+        [
             'flag off hides every AI affordance',
             { aiFlagEnabled: false },
             { aiAllowed: false, showResourceTypeToggle: false, showConsentHint: false, showAiFormConsentBanner: false },

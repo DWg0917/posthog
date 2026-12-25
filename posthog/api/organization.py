@@ -740,7 +740,10 @@ class OrganizationSerializer(
                 "teams": [],
                 "projects": [],
             }
-        return super().to_representation(instance)
+        result = super().to_representation(instance)
+        if "available_product_features" in result and (local := instance.local_features()) is not None:
+            result["available_product_features"] = local
+        return result
 
 
 class OrganizationAIAccessRequestResponseSerializer(serializers.Serializer):
@@ -884,9 +887,6 @@ class OrganizationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         return get_object_or_404(queryset, **filter_kwargs)
 
     def perform_destroy(self, organization: Organization):
-        from ee.billing.billing_manager import BillingManager
-        from ee.billing.billing_types import BillingProvider
-
         # Check if bulk deletion operations are disabled via environment variable
         # Organizations contain teams, so we need to block organization deletion too
         if settings.DISABLE_BULK_DELETES:
@@ -896,6 +896,9 @@ class OrganizationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
         # Check if organization has an active billing subscription
         if is_cloud():
+            from ee.billing.billing_manager import BillingManager
+            from ee.billing.billing_types import BillingProvider
+
             license = get_cached_instance_license()
             if license:
                 billing_manager = BillingManager(license)

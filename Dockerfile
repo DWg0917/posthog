@@ -221,7 +221,9 @@ COPY common/migration_utils common/migration_utils/
 COPY common/log-scrubbing/credentials.txt common/log-scrubbing/
 COPY posthog posthog/
 COPY products/ products/
-COPY ee ee/
+ARG EE_SOURCE=ee
+ARG SELF_MANAGED_LOCAL_FEATURES=false
+COPY ${EE_SOURCE} ee/
 
 # Copy the frontend assets and also the products.json file. hog injects chunk IDs into the JS before it
 # uploads the maps, so the runtime JS must come from the same processed tree.
@@ -375,7 +377,8 @@ COPY --chown=posthog:posthog ./rust/persons_migrations ./rust/persons_migrations
 COPY --chown=posthog:posthog ./rust/persons_migrations_hobby ./rust/persons_migrations_hobby/
 COPY --chown=posthog:posthog manage.py manage.py
 COPY --chown=posthog:posthog posthog posthog/
-COPY --chown=posthog:posthog ee ee/
+ARG EE_SOURCE=ee
+COPY --chown=posthog:posthog ${EE_SOURCE} ee/
 COPY --chown=posthog:posthog common/hogvm common/hogvm/
 COPY --chown=posthog:posthog common/migration_utils common/migration_utils/
 COPY --chown=posthog:posthog common/log-scrubbing/credentials.txt common/log-scrubbing/

@@ -1,10 +1,13 @@
+from __future__ import annotations
+
 import re
 import uuid
 import dataclasses
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
+from django.conf import settings
 from django.db.models import Q
 
 import structlog
@@ -51,9 +54,17 @@ from products.subscriptions.backend.models.subscription import (
     SubscriptionDelivery,
     get_unsubscribe_token,
 )
-from products.subscriptions.backend.temporal.ai_subscription.report_pipeline import AiReportResult, generate_ai_report
-from products.subscriptions.backend.temporal.ai_subscription.spec_generator import ReportWindow, compute_report_window
 from products.subscriptions.backend.temporal.types import AI_REPORT_WINDOW_END_KEY
+
+if settings.EE_AVAILABLE or TYPE_CHECKING:
+    from products.subscriptions.backend.temporal.ai_subscription.report_pipeline import (
+        AiReportResult,
+        generate_ai_report,
+    )
+    from products.subscriptions.backend.temporal.ai_subscription.spec_generator import (
+        ReportWindow,
+        compute_report_window,
+    )
 
 logger = structlog.get_logger(__name__)
 

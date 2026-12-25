@@ -61,6 +61,7 @@ from posthog.middleware import (
     UnversionedStaticPathMiddleware,
     per_request_logging_context_middleware,
     request_route,
+    session_age_for_user,
     user_logging_context_middleware,
 )
 from posthog.models.activity_logging.activity_log import ActivityLog
@@ -2492,6 +2493,17 @@ class TestUpgradeImpersonation(APIBaseTest):
 
 @override_settings(SESSION_COOKIE_AGE=100)
 class TestSessionAgeMiddleware(APIBaseTest):
+    @override_settings(SELF_MANAGED_LOCAL_FEATURES=True, EE_AVAILABLE=False, SESSION_COOKIE_AGE=7200)
+    def test_private_installation_enforces_org_age_without_cache(self):
+        with patch("posthog.middleware.cache.get", side_effect=ConnectionError):
+            self.user.current_organization = self.organization
+            self.organization.session_cookie_age = 120
+            assert session_age_for_user(self.user) == 120
+            self.organization.session_cookie_age = 0
+            assert session_age_for_user(self.user) == 0
+            self.organization.session_cookie_age = None
+            assert session_age_for_user(self.user) == 7200
+
     def setUp(self):
         super().setUp()
         cache.clear()

@@ -173,7 +173,7 @@ export const todayOrgMenuLogic = kea<todayOrgMenuLogicType>([
                 preflight: PreflightStatus | null
             ): OrgMenuActionKey[] => [
                 'invite-members',
-                ...(isCloudOrDev && billingEntryUrl ? ['billing' as const] : []),
+                ...((isCloudOrDev || preflight?.self_managed_billing) && billingEntryUrl ? ['billing' as const] : []),
                 'org-settings',
                 ...(preflight?.can_create_org ? ['new-org' as const] : []),
             ],

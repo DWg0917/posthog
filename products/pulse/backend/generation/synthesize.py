@@ -1,8 +1,13 @@
 import json
 import datetime as dt
+from uuid import uuid4
+
+from django.conf import settings as django_settings
 
 import structlog
 
+from posthog.llm.gateway_client import build_async_openai_client
+from posthog.llm.local_context import is_privacy_mode_enabled
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.security.llm_prompt_sanitization import (
@@ -19,7 +24,8 @@ from products.pulse.backend.generation.schemas import KIND_DESCRIPTIONS, BriefOu
 from products.pulse.backend.models import BriefConfig
 from products.pulse.backend.sources.base import SourceItem, build_evidence_index
 
-from ee.hogai.llm import MaxChatOpenAI
+if django_settings.EE_AVAILABLE:
+    from ee.hogai.llm import MaxChatOpenAI
 
 logger = structlog.get_logger(__name__)
 
@@ -95,17 +101,44 @@ async def synthesize_brief(
         kind_descriptions=", ".join(f'"{kind}" = {description}' for kind, description in KIND_DESCRIPTIONS.items()),
         items_block=_render_items(items),
     )
-    llm = MaxChatOpenAI(
-        model=SYNTHESIS_MODEL,
-        timeout=LLM_TIMEOUT_SECONDS,
-        max_retries=LLM_MAX_RETRIES,
-        user=user,
-        team=team,
-        billable=True,
-        posthog_properties={"ai_product": "pulse", "ai_feature": "brief_synthesis"},
-    ).with_structured_output(BriefOut, method="json_schema", include_raw=False)
-    # database_sync_to_async (not to_thread): MaxChatOpenAI reads billing/quota from the ORM
-    result = await database_sync_to_async(llm.invoke, thread_sensitive=False)([("system", rendered)])
+    if django_settings.EE_AVAILABLE:
+        llm = MaxChatOpenAI(
+            model=SYNTHESIS_MODEL,
+            timeout=LLM_TIMEOUT_SECONDS,
+            max_retries=LLM_MAX_RETRIES,
+            user=user,
+            team=team,
+            billable=True,
+            posthog_properties={"ai_product": "pulse", "ai_feature": "brief_synthesis"},
+        ).with_structured_output(BriefOut, method="json_schema", include_raw=False)
+        # database_sync_to_async (not to_thread): MaxChatOpenAI reads billing/quota from the ORM
+        result = await database_sync_to_async(llm.invoke, thread_sensitive=False)([("system", rendered)])
+    else:
+        approved = await database_sync_to_async(lambda: team.organization.is_ai_data_processing_approved)()
+        if approved is not True or is_privacy_mode_enabled(team):
+            raise ValueError("Pulse requires an AI gateway and your organization's approval for AI data processing.")
+        async with build_async_openai_client(
+            ai_product="pulse",
+            trace_id=str(uuid4()),
+            distinct_id=str(user.distinct_id),
+            properties={"team_id": str(team.pk), "ai_feature": "brief_synthesis"},
+            privacy_mode=True,
+        ) as client:
+            response = await client.with_options(
+                timeout=LLM_TIMEOUT_SECONDS, max_retries=LLM_MAX_RETRIES
+            ).chat.completions.create(
+                model="pulse-synthesis",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "Respond only with JSON matching this schema.\n"
+                        + json.dumps(BriefOut.model_json_schema()),
+                    },
+                    {"role": "user", "content": rendered},
+                ],
+                response_format={"type": "json_object"},
+            )
+        result = BriefOut.model_validate_json(response.choices[0].message.content or "")
     if not isinstance(result, BriefOut):
         # Raise so the workflow marks the brief FAILED — a malformed output is not a quiet week.
         logger.error("pulse_synthesize_unexpected_output", team_id=team.id, output_type=type(result).__name__)

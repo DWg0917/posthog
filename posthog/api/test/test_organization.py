@@ -51,6 +51,17 @@ from ee.models.explicit_team_membership import ExplicitTeamMembership
 class TestOrganizationAPI(APIBaseTest):
     # Retrieving organization
 
+    @override_settings(SELF_MANAGED_LOCAL_FEATURES=True, EE_AVAILABLE=False, CLOUD_DEPLOYMENT=None)
+    def test_local_features_apply_without_changing_billing_data(self):
+        self.organization.available_product_features = []
+        self.organization.save(update_fields=["available_product_features"])
+        self.assertTrue(self.organization.is_feature_available(AvailableFeature.ORGANIZATIONS_PROJECTS))
+        response = self.client.get("/api/organizations/@current")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("organizations_projects", {item["key"] for item in response.json()["available_product_features"]})
+        self.organization.refresh_from_db()
+        self.assertEqual(self.organization.available_product_features, [])
+
     def test_get_current_organization(self):
         response = self.client.get("/api/organizations/@current")
         self.assertEqual(response.status_code, status.HTTP_200_OK)

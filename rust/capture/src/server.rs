@@ -112,6 +112,14 @@ pub async fn serve(listener: TcpListener, components: CaptureComponents) {
         }
 
         let graceful = GracefulShutdown::new();
+        let stop_accepting = async {
+            server_handle.shutdown_recv().await;
+            if std::env::var("CAPTURE_DRAIN_FOR_PROXY").as_deref() == Ok("true") {
+                info!("Readiness disabled, waiting for the proxy to switch upstreams");
+                tokio::time::sleep(Duration::from_secs(4)).await;
+            }
+        };
+        tokio::pin!(stop_accepting);
 
         loop {
             tokio::select! {
@@ -149,7 +157,7 @@ pub async fn serve(listener: TcpListener, components: CaptureComponents) {
                         "accept",
                     );
                 }
-                _ = server_handle.shutdown_recv() => {
+                _ = &mut stop_accepting => {
                     info!("Hyper accept loop: shutdown signal received");
                     break;
                 }

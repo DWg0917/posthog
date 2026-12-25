@@ -1,0 +1,17 @@
+{% load platform_ui %}
+<div class="plans">
+{% for p in plans %}
+    <article class="panel">
+        <div class="bar"><h2>{{ p.item.name }}</h2>{% if p.item.archived %}<span class="badge">已下架</span>{% else %}<span class="badge good">可分配</span>{% endif %}</div>
+        <div class="rate">¥ {{ p.price }} <small>/ 百万事件</small></div>
+        <div class="line">事件预警线 <strong>{{ p.item.monthly_events|limit_label }}</strong></div>
+        <div class="line">AI 月额度 <strong>{% if "local_ai" in p.item.features %}{{ p.item.monthly_ai_calls|limit_label }}{% else %}未开启{% endif %}</strong></div>
+        <div class="line">已分配企业 <strong>{{ p.item.assignments }}</strong></div>
+        <div class="chips">{% for f in p.options %}<span class="badge">{{ f }}</span>{% empty %}<span class="subtle">仅基础功能</span>{% endfor %}</div>
+        {% if can_manage %}<div class="actions">
+            <a class="button" href="{% url 'platform_admin:new' 'plan' %}?copy={{ p.item.pk }}">复制为新套餐</a>
+            {% if p.item.archived %}<a href="{% url 'platform_admin:change' 'restore' p.item.pk %}">恢复</a>{% else %}<a href="{% url 'platform_admin:change' 'archive' p.item.pk %}">下架</a>{% endif %}
+        </div>{% endif %}
+    </article>
+{% empty %}<p class="empty">{% if q %}没有匹配的套餐。{% else %}暂时没有套餐。{% if can_manage %}<a href="{% url 'platform_admin:new' 'plan' %}">创建第一个套餐</a>{% endif %}{% endif %}</p>{% endfor %}
+</div>

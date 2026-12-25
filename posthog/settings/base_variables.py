@@ -49,6 +49,9 @@ Possible values:
 - `E2E` for **e2e tests**.
 - Unset for **self-hosted** environments.
 """
+SELF_MANAGED_LOCAL_FEATURES = not CLOUD_DEPLOYMENT and get_from_env(
+    "SELF_MANAGED_LOCAL_FEATURES", False, type_cast=str_to_bool
+)
 COMPACT_IN_REGION: str = get_from_env("COMPACT_IN_REGION", "US")
 SELF_CAPTURE: bool = get_from_env("SELF_CAPTURE", DEBUG and not DEMO, type_cast=str_to_bool)
 SELF_CAPTURE_HOST: str = get_from_env("SELF_CAPTURE_HOST", "")

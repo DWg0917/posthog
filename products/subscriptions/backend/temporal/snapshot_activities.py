@@ -5,12 +5,16 @@ import asyncio
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from django.conf import settings
+
 import temporalio.activity
 from asgiref.sync import sync_to_async
 from prometheus_client import Counter
 from structlog import get_logger
 
+from posthog.cloud_utils import uses_local_access
 from posthog.ph_client import ph_scoped_capture
+from posthog.platform_admin.runtime import can_use_ai, reports_allowed
 from posthog.security.llm_prompt_sanitization import PROMPT_GUIDE_MAX_LEN, sanitize_user_text
 from posthog.storage import object_storage
 from posthog.sync import database_sync_to_async
@@ -34,7 +38,8 @@ from products.subscriptions.backend.temporal.types import (
     SnapshotInsightsResult,
 )
 
-from ee.billing.quota_limiting import is_team_over_ai_credit_budget
+if settings.EE_AVAILABLE:
+    from ee.billing.quota_limiting import is_team_over_ai_credit_budget
 
 if TYPE_CHECKING:
     from posthog.models.team.team import Team
@@ -461,11 +466,20 @@ async def _run_snapshot_subscription_insights(inputs: SnapshotInsightsInputs) ->
         thread_sensitive=False,
     )(pk=inputs.subscription_id)
 
-    if not subscription.summary_enabled:
+    if not subscription.summary_enabled or (
+        not settings.EE_AVAILABLE
+        and not (uses_local_access() and settings.AI_GATEWAY_URL and settings.AI_GATEWAY_API_KEY)
+    ):
         await LOGGER.ainfo(
             "snapshot_subscription_insights.skipped_summary_disabled",
             subscription_id=inputs.subscription_id,
         )
+        return SnapshotInsightsResult()
+
+    if uses_local_access() and (
+        not await database_sync_to_async(reports_allowed)(subscription.team_id)
+        or not await database_sync_to_async(can_use_ai)(subscription.team.organization)
+    ):
         return SnapshotInsightsResult()
 
     if not subscription.team.organization.is_ai_data_processing_approved:
@@ -481,9 +495,9 @@ async def _run_snapshot_subscription_insights(inputs: SnapshotInsightsInputs) ->
     # graceful degradation beats failing the whole delivery. Fail open on a quota-lookup
     # error: generate the summary rather than silently dropping it on a transient blip.
     try:
-        is_over_credit_budget = await sync_to_async(is_team_over_ai_credit_budget, thread_sensitive=False)(
-            subscription.team.api_token
-        )
+        is_over_credit_budget = settings.EE_AVAILABLE and await sync_to_async(
+            is_team_over_ai_credit_budget, thread_sensitive=False
+        )(subscription.team.api_token)
     except Exception as e:
         is_over_credit_budget = False
         SUBSCRIPTION_SUMMARY_CREDIT_CHECK_FAILED.inc()
@@ -551,7 +565,7 @@ async def _run_snapshot_subscription_insights(inputs: SnapshotInsightsInputs) ->
 
     temporalio.activity.heartbeat("loading insight images")
     insight_images: dict[int, bytes] = {}
-    if inputs.exported_asset_ids:
+    if inputs.exported_asset_ids and not uses_local_access():
         try:
             insight_images = await database_sync_to_async(_load_insight_images, thread_sensitive=False)(
                 inputs.exported_asset_ids, inputs.team_id

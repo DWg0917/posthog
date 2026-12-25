@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 
 import aioboto3
 from aiobotocore.config import AioConfig
@@ -51,6 +52,7 @@ from posthog.temporal.common.logger import get_write_only_logger
 
 from products.batch_exports.backend.custom_events_schema import recompile_stored_schema
 from products.batch_exports.backend.hogql_source import UnsupportedHogQLQueryError
+from products.batch_exports.backend.logic.local_storage import local_exports_enabled
 from products.batch_exports.backend.models.batch_export import BatchExport
 from products.batch_exports.backend.service import (
     BackfillDetails,
@@ -202,7 +204,7 @@ def _get_s3_endpoint_url() -> str:
     When running the stack locally, the local object storage runs in Docker but the Temporal workers run outside, so we need to pass in
     localhost URL rather than the hostname of the container.
     """
-    if _is_local_dev_or_test():
+    if _is_local_dev_or_test() and not local_exports_enabled():
         return "http://localhost:19000"
     return settings.BATCH_EXPORT_OBJECT_STORAGE_ENDPOINT
 
@@ -213,6 +215,18 @@ def _get_s3_credentials() -> AWSKeyPair | None:
     Keyless S3 auth (IAM role) returns None. A partially configured environment counts as keyless
     rather than yielding half a key pair.
     """
+    if local_exports_enabled():
+        key = settings.BATCH_EXPORT_STAGE_ACCESS_KEY_ID
+        secret = settings.BATCH_EXPORT_STAGE_SECRET_ACCESS_KEY
+        if (
+            not key
+            or not secret
+            or settings.BATCH_EXPORT_INTERNAL_STAGING_BUCKET in ("posthog", settings.OBJECT_STORAGE_BUCKET)
+            or key == settings.OBJECT_STORAGE_ACCESS_KEY_ID
+            or secret == settings.OBJECT_STORAGE_SECRET_ACCESS_KEY
+        ):
+            raise ImproperlyConfigured("Configure dedicated batch export staging credentials and a separate bucket.")
+        return AWSKeyPair.unsafe_from_strings(key, secret)
     if not _uses_object_storage_endpoint():
         return None
     access_key_id = settings.OBJECT_STORAGE_ACCESS_KEY_ID
@@ -876,7 +890,12 @@ def _get_clickhouse_s3_staging_folder_url(folder: str) -> str:
     bucket = settings.BATCH_EXPORT_INTERNAL_STAGING_BUCKET
     region = settings.BATCH_EXPORT_OBJECT_STORAGE_REGION
     # in these environments this will be a URL for the local object storage
-    if _uses_object_storage_endpoint():
+    if local_exports_enabled():
+        endpoint = settings.BATCH_EXPORT_CLICKHOUSE_OBJECT_STORAGE_ENDPOINT
+        if not endpoint:
+            raise ImproperlyConfigured("Configure an object storage endpoint reachable from each ClickHouse host.")
+        base_url = f"{endpoint.rstrip('/')}/{bucket}/"
+    elif _uses_object_storage_endpoint():
         base_url = f"{settings.BATCH_EXPORT_OBJECT_STORAGE_ENDPOINT}/{bucket}/"
     else:
         base_url = f"https://{bucket}.s3.{region}.amazonaws.com/"

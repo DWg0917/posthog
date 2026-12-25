@@ -5,6 +5,7 @@ import {
     actions,
     afterMount,
     connect,
+    getContext,
     kea,
     key,
     listeners,
@@ -26,6 +27,7 @@ import { dayjs } from 'lib/dayjs'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { billingLogic } from 'lib/logic/billing/billingLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 import { uuid } from 'lib/utils/dom'
 import { objectsEqual } from 'lib/utils/objects'
 import { maxContextLogic } from 'scenes/max/maxContextLogic'
@@ -111,6 +113,7 @@ import {
     getContextSourceProperties,
     isAssistantMessage,
     isAssistantToolCallMessage,
+    isFailureMessage,
     isHumanMessage,
     isSubagentUpdateEvent,
     threadEndsWithMultiQuestionForm,
@@ -1470,9 +1473,14 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
             }
 
             let caughtException = false
+            const controller = new AbortController()
+            cache.generationController = controller
+            const recovery =
+                streamData.content && preflightLogic.values.preflight?.self_managed_ai_provider !== undefined
+                    ? watchPrivateReply(logic as BuiltLogic<maxThreadLogicType>, traceId, controller)
+                    : null
 
             try {
-                cache.generationController = new AbortController()
                 actions.resetSandboxEntries()
 
                 // Ensure we have valid data for the API call
@@ -1488,12 +1496,12 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
                 }
 
                 const response = await api.conversations.stream(apiData, {
-                    signal: cache.generationController.signal,
+                    signal: controller.signal,
                 })
 
                 const reader = response.body?.getReader()
                 if (!reader) {
-                    return
+                    throw new TypeError('Error in input stream')
                 }
 
                 const decoder = new TextDecoder()
@@ -1514,9 +1522,12 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
 
                 while (true) {
                     const { done, value } = await reader.read()
-                    parser.feed(decoder.decode(value))
+                    parser.feed(decoder.decode(value, { stream: !done }))
                     if (done) {
                         await Promise.all(pendingEventHandlers) // Wait for all onEvent handlers to complete
+                        if (recovery?.pending()) {
+                            throw new TypeError('Error in input stream')
+                        }
                         break
                     }
                 }
@@ -1542,7 +1553,8 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
                     )
                 }
 
-                if (e instanceof DOMException && e.name === 'AbortError') {
+                const aborted = e instanceof DOMException && e.name === 'AbortError'
+                if (aborted && !recovery?.restored()) {
                     posthog.capture('max conversation turn completed', {
                         status: 'cancelled',
                         conversation_id: values.conversation?.id,
@@ -1554,7 +1566,7 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
                     })
                 }
 
-                if (!(e instanceof DOMException) || e.name !== 'AbortError') {
+                if (!aborted && !recovery?.restored()) {
                     let releaseException = true
                     // Some statuses are expected business conditions the UI already handles
                     // gracefully (out of AI credits, rate limited). Don't report those to error
@@ -1574,7 +1586,15 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
                             /failed to fetch|network\s*error|load failed|error in input stream/i.test(e.message)) ||
                         (e instanceof ApiError && !e.status)
 
-                    if (isNetworkError) {
+                    if (isNetworkError && recovery) {
+                        if ((await recovery.restore()) || !recovery.pending()) {
+                            releaseException = false
+                            reportException = false
+                        } else {
+                            relevantErrorMessage.content = '回复传输中断。请先查看历史对话，确认结果后再重试。'
+                            reportException = false
+                        }
+                    } else if (isNetworkError) {
                         if (values.conversation?.status === ConversationStatus.InProgress) {
                             if (generationAttempt > 15) {
                                 relevantErrorMessage.content = offlineMessage
@@ -1601,6 +1621,9 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
                                 reportException = false
                             } else if (e.detail) {
                                 relevantErrorMessage.content = e.detail
+                                if (e.code === 'model_not_configured') {
+                                    reportException = false
+                                }
                             }
                         }
 
@@ -1677,6 +1700,8 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
                         }
                     }
                 }
+            } finally {
+                recovery?.dispose()
             }
             actions.decrActiveStreamingThreads()
             if (values.isAnotherAgenticIterationScheduled) {
@@ -2336,7 +2361,14 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
 
             // Keep conversation and thread in sync to avoid empty thread after history updates.
             actions.setConversation(conversation)
-            if (conversation.messages?.length && !values.threadRaw.length) {
+            const last = values.threadRaw.at(-1)
+            const recoverPrivateTurn =
+                preflightLogic.values.preflight?.self_managed_ai_provider !== undefined &&
+                values.activeThreadKey === props.conversationId &&
+                values.traceId &&
+                (isHumanMessage(last) || isFailureMessage(last) || last?.id?.startsWith('temp-')) &&
+                isSavedPrivateReply(conversation, values.traceId)
+            if (conversation.messages?.length && (!last || recoverPrivateTurn)) {
                 actions.setThread(updateMessagesWithCompletedStatus(conversation.messages))
             }
         },
@@ -3485,6 +3517,112 @@ function parseResponse<T>(response: string): T | null | undefined {
     } catch {
         return null
     }
+}
+
+function isSavedPrivateReply(saved: ConversationDetail, traceId: string): boolean {
+    const question = saved.messages?.at(-2)
+    const answer = saved.messages?.at(-1)
+    return (
+        saved.status === ConversationStatus.Idle &&
+        isHumanMessage(question) &&
+        question.trace_id === traceId &&
+        (isAssistantMessage(answer) || isFailureMessage(answer))
+    )
+}
+
+function watchPrivateReply(
+    logic: BuiltLogic<maxThreadLogicType>,
+    traceId: string,
+    controller: AbortController
+): {
+    pending: () => boolean
+    restore: () => Promise<boolean>
+    restored: () => boolean
+    dispose: () => void
+} {
+    const { values, actions, cache, props } = logic
+    const context = getContext()
+    const key = `private-reply-${traceId}`
+    let restored = false
+    const pending = (): boolean => {
+        if (
+            controller.signal.aborted ||
+            cache.disposables.isDisposed ||
+            context !== getContext() ||
+            !logic.isMounted()
+        ) {
+            return false
+        }
+        const last = values.threadRaw.at(-1)
+        return (
+            values.traceId === traceId &&
+            values.streamingActive &&
+            values.activeThreadKey === props.conversationId &&
+            (isHumanMessage(last) ? last.trace_id === traceId : !!last?.id?.startsWith('temp-'))
+        )
+    }
+
+    // The private server commits a turn before sending its final frame. Never replay the prompt to recover it.
+    let inFlight: Promise<boolean> | null = null
+    const restore = async (): Promise<boolean> => {
+        if (!pending()) {
+            return false
+        }
+        inFlight ??= api.conversations
+            .get(props.conversationId)
+            .then(
+                (saved) => {
+                    if (
+                        !saved?.messages ||
+                        saved.id !== props.conversationId ||
+                        !isSavedPrivateReply(saved, traceId) ||
+                        !pending()
+                    ) {
+                        return false
+                    }
+                    restored = true
+                    actions.setConversation(removeConversationMessages(saved))
+                    actions.setThread(updateMessagesWithCompletedStatus(saved.messages))
+                    return true
+                },
+                () => false
+            )
+            .finally(() => {
+                inFlight = null
+            })
+        return inFlight
+    }
+
+    cache.disposables.add(() => {
+        let last = values.threadRaw.at(-1)
+        const timer = setInterval(async () => {
+            if (inFlight || !pending()) {
+                return
+            }
+            const current = values.threadRaw.at(-1)
+            if (current === last && (await restore())) {
+                controller.abort()
+            }
+            last = current
+        }, 5000)
+        // Match the private server's abandoned turn window, including its 30-second grace period.
+        const deadline = setTimeout(() => {
+            if (pending()) {
+                actions.finalizeStreamingMessages()
+                actions.addMessage({
+                    ...FAILURE_MESSAGE,
+                    id: uuid(),
+                    content: '等待回复超时。请查看历史对话，确认结果后再重试。',
+                })
+            }
+            controller.abort()
+        }, 270_000)
+        return () => {
+            clearInterval(timer)
+            clearTimeout(deadline)
+        }
+    }, key)
+    return { pending, restore, restored: () => restored, dispose: () => cache.disposables.dispose(key) }
 }
 
 function removeConversationMessages({ messages, ...conversation }: ConversationDetail): Conversation {

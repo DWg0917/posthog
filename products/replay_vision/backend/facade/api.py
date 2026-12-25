@@ -9,6 +9,7 @@ from django.utils import timezone
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team as TeamModel
 from posthog.models.user import User
+from posthog.settings import EE_AVAILABLE
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.replay_vision.backend import billing, quota
@@ -47,7 +48,10 @@ from products.replay_vision.backend.scanner_access import (
 )
 from products.replay_vision.backend.scanner_config import scanner_config_error
 
-from ee.hogai.utils.untrusted import as_untrusted_data
+if EE_AVAILABLE:
+    from ee.hogai.utils.untrusted import as_untrusted_data
+else:
+    from posthog.llm.local_context import as_untrusted_data
 
 if TYPE_CHECKING:
     from posthog.models.team.team import Team

@@ -11,8 +11,10 @@ from posthog.admin.console.organization_tools import DeactivationReasonForm, dea
 from posthog.admin.console.panels import MAX_FACTS_PER_PANEL, Fact, Operation, Owner, Panel, Tone
 from posthog.admin.console.registry import console
 from posthog.models.organization import Organization
+from posthog.settings import EE_AVAILABLE
 
-from ee.billing.quota_limiting import QuotaResource
+if EE_AVAILABLE:
+    from ee.billing.quota_limiting import QuotaResource
 
 logger = structlog.get_logger(__name__)
 
@@ -85,7 +87,7 @@ class QuotaLimits:
         return limited
 
 
-_RESOURCE_CHOICES = [(resource.value, resource.value) for resource in QuotaResource]
+_RESOURCE_CHOICES = [(resource.value, resource.value) for resource in QuotaResource] if EE_AVAILABLE else []
 
 
 class LimitProductForm(forms.Form):
@@ -126,7 +128,6 @@ def sync_members_to_billing(request: HttpRequest, obj: Model, form: forms.Form |
     return None
 
 
-@console.register_panel
 class BillingPanel(Panel):
     record = "organization"
     key = "billing"
@@ -187,3 +188,7 @@ for old in ("limit-product", "unlimit-product", "sync-to-billing"):
     console.register_moved_action(
         old_path=f"admin/posthog/organization/<uuid:pk>/{old}/", record="organization", target="#panel-billing"
     )
+
+
+if EE_AVAILABLE:
+    console.register_panel(BillingPanel)

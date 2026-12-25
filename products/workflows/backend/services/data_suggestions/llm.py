@@ -1,18 +1,26 @@
+import json
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, TypeVar
 
+from django.conf import settings
+
 import anthropic
 import structlog
+import jsonschema
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel, ValidationError
 
 from posthog.exceptions_capture import capture_exception
+from posthog.llm.gateway_client import build_openai_client
 from posthog.models import Team, User
 
-from ee.hogai.llm import MaxCallbackHandler, MaxChatAnthropic
-from ee.hogai.utils.feature_flags import is_privacy_mode_enabled
+if settings.EE_AVAILABLE:
+    from ee.hogai.llm import MaxCallbackHandler, MaxChatAnthropic
+    from ee.hogai.utils.feature_flags import is_privacy_mode_enabled
+else:
+    from posthog.llm.local_context import is_privacy_mode_enabled
 
 logger = structlog.get_logger(__name__)
 
@@ -42,6 +50,41 @@ def invoke_structured(
     shows up there with the model's input and output.
     """
     properties = {"ai_product": "workflows", "ai_feature": feature, "team_id": team.id}
+    if not settings.EE_AVAILABLE:
+        if team.organization.is_ai_data_processing_approved is not True or is_privacy_mode_enabled(team):
+            return None
+        constraints = strict_schema(schema, excluded_values, allowed_values or {})
+        try:
+            with build_openai_client(
+                ai_product="workflows",
+                trace_id=str(uuid.uuid4()),
+                distinct_id=str(user.distinct_id),
+                properties={"team_id": str(team.id), "ai_feature": feature},
+                privacy_mode=True,
+            ) as client:
+                completion = client.with_options(max_retries=0, timeout=_TIMEOUT_SECONDS).chat.completions.create(
+                    model="workflow-suggestions",
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": system
+                            + "\nRespond only with a JSON object matching this schema:\n"
+                            + json.dumps(constraints),
+                        },
+                        {"role": "user", "content": human},
+                    ],
+                    response_format={"type": "json_object"},
+                    max_tokens=_MAX_OUTPUT_TOKENS,
+                )
+            data = json.loads(completion.choices[0].message.content or "")
+            jsonschema.validate(data, constraints)
+            return schema.model_validate(data)
+        except Exception as error:
+            logger.warning(
+                "workflows.local_suggestions_failed", team_id=team.id, feature=feature, error=type(error).__name__
+            )
+            return None
+
     callbacks: list[BaseCallbackHandler] = []
     if analytics_client is not None:
         callbacks.append(

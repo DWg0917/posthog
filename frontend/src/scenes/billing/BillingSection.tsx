@@ -18,6 +18,7 @@ import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 
 import { Billing } from './Billing'
 import { BillingHelp } from './BillingHelp'
+import { BillingScene } from './BillingScene'
 import { BillingSpendView } from './BillingSpendView'
 import { BillingUsage } from './BillingUsage'
 import { BillingSectionId } from './types'
@@ -29,7 +30,11 @@ const BillingAlerts = lazyWithRetry(() =>
 )
 
 export const scene: SceneExport = {
-    component: BillingSection,
+    component: () => (
+        <BillingScene>
+            <BillingSection />
+        </BillingScene>
+    ),
     logic: billingLogic,
 }
 

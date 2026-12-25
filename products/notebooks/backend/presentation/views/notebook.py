@@ -54,7 +54,7 @@ from posthog.models.activity_logging.activity_page import activity_page_response
 from posthog.models.utils import UUIDT
 from posthog.permissions import request_subject
 from posthog.renderers import ServerSentEventRenderer
-from posthog.settings import SERVER_GATEWAY_INTERFACE
+from posthog.settings import EE_AVAILABLE, SERVER_GATEWAY_INTERFACE
 from posthog.utils import relative_date_parse
 
 from products.access_control.backend.presentation.access_control import (
@@ -231,7 +231,10 @@ from products.notebooks.backend.sql_v2_variables import build_notebook_variables
 from products.tasks.backend.facade.exceptions import SandboxProvisionError
 from products.tasks.backend.facade.sandbox import SandboxStatus
 
-from ee.hogai.utils.aio import async_to_sync
+if EE_AVAILABLE:
+    from ee.hogai.utils.aio import async_to_sync
+else:
+    from posthog.sync_stream import iter_async_stream as async_to_sync
 
 logger = structlog.get_logger(__name__)
 

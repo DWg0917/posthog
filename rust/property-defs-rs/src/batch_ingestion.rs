@@ -413,7 +413,7 @@ pub async fn process_batch(
     read_pool: Option<PgPool>,
     batch: Vec<Update>,
     handle: &lifecycle::Handle,
-) {
+) -> bool {
     let read_budget = std::time::Duration::from_millis(config.read_before_write_timeout_ms);
     // prep reshaped, isolated data batch bufffers and async join handles
     let mut event_defs = EventDefinitionsBatch::new(config.write_batch_size);
@@ -539,6 +539,7 @@ pub async fn process_batch(
     // completion. Heartbeats track real progress: a long batch of slow-but-advancing
     // writes no longer trips the lifecycle stall detector, while a wedged consumer
     // (no chunk completing within the liveness deadline) still does.
+    let mut succeeded = true;
     let mut in_flight: FuturesUnordered<_> = handles.into_iter().collect();
     while let Some(result) = in_flight.next().await {
         handle.report_healthy();
@@ -550,6 +551,7 @@ pub async fn process_batch(
                 // (`read_only`) from routine deadlocks and timeouts; `reason` stays as-is
                 // because hand-managed Grafana panels select on `reason="failed"`.
                 Err(e) => {
+                    succeeded = false;
                     metrics::counter!(
                         ISSUE_FAILED,
                         &[("reason", "failed"), ("class", error_class(&e))]
@@ -558,10 +560,12 @@ pub async fn process_batch(
                 }
             },
             Err(join_err) => {
+                succeeded = false;
                 warn!("Batch query JoinError: {:?}", join_err);
             }
         }
     }
+    succeeded
 }
 
 async fn write_event_properties_batch(
@@ -869,9 +873,9 @@ async fn write_event_definitions_batch(
         // row above, so the ORDER BY tiebreak is a no-op today, but keeps the survivor deterministic.
         let result = sqlx::query(
             r#"
-            INSERT INTO posthog_eventdefinition (id, name, team_id, project_id, last_seen_at, created_at)
+            INSERT INTO posthog_eventdefinition (id, name, team_id, project_id, last_seen_at, created_at, enforcement_mode)
                 SELECT DISTINCT ON (COALESCE(project_id, team_id::bigint), name)
-                    id, name, team_id, project_id, last_seen_at, created_at
+                    id, name, team_id, project_id, last_seen_at, created_at, 'allow'
                 FROM UNNEST (
                     $1::uuid[],
                     $2::varchar[],

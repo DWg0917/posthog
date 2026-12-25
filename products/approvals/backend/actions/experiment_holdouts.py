@@ -1,5 +1,8 @@
 from typing import Any, Optional
 
+from django.conf import settings
+
+from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.approvals.backend.actions.base import BaseAction
 from products.approvals.backend.exceptions import ApplyFailed, PreconditionFailed
 from products.approvals.backend.ownership import scope_by_owner_enabled
@@ -18,11 +21,31 @@ def _exclusion_percentage(filters: Any) -> Optional[float]:
 HOLDOUT_WRITABLE_FIELDS = ("name", "description", "filters")
 
 
+def _use_local_holdouts() -> bool:
+    return settings.SELF_MANAGED_LOCAL_FEATURES and not settings.EE_AVAILABLE
+
+
+def _current_state(holdout) -> dict[str, Any]:
+    state: dict[str, Any] = {"exclusion_percentage": _exclusion_percentage(holdout.filters)}
+    if _use_local_holdouts():
+        state["updated_at"] = holdout.updated_at.isoformat()
+    return state
+
+
 def _affected_experiments(holdout) -> list[dict[str, Any]]:
     """The experiments whose flag this holdout rewrites, as stable display data."""
+    local = _use_local_holdouts()
+    linked = holdout.experiment_set.select_related("feature_flag")
+    if local:
+        linked = linked.filter(team_id=holdout.team_id, feature_flag__team_id=holdout.team_id)
     return [
-        {"id": experiment.id, "name": experiment.name, "flag_key": experiment.feature_flag.key}
-        for experiment in holdout.experiment_set.select_related("feature_flag")
+        {
+            "id": experiment.id,
+            "name": experiment.name,
+            "flag_key": experiment.feature_flag.key,
+            **({"flag_id": experiment.feature_flag_id} if local else {}),
+        }
+        for experiment in linked
         if experiment.feature_flag is not None
     ]
 
@@ -63,8 +86,6 @@ class ExperimentHoldoutActionBase(BaseAction):
 
     @classmethod
     def _load_holdout(cls, holdout_id, team_id):
-        # Imported from the holdout API module in `ee`, so approvals does not import the
-        # experiments product.
         from ee.clickhouse.views.experiment_holdouts import ExperimentHoldout
 
         # nosemgrep: idor-lookup-without-team (team_id comes from the approved change request)
@@ -76,6 +97,17 @@ class ExperimentHoldoutActionBase(BaseAction):
 
     @classmethod
     def check_staleness(cls, intent_data: dict[str, Any], context: Optional[dict[str, Any]] = None) -> bool:
+        if _use_local_holdouts():
+            revision = (context or {}).get("holdout_revision")
+            state = intent_data.get("current_state", {})
+            return (
+                revision is None
+                or revision.id != intent_data.get("holdout_id")
+                or revision.updated_at.isoformat() != state.get("updated_at")
+                or revision.exclusion_percentage != state.get("exclusion_percentage")
+                or revision.linked_flags
+                != tuple(sorted((link["id"], link["flag_id"]) for link in intent_data.get("affected_experiments", [])))
+            )
         holdout = context.get("instance") if context else None
         if holdout is None:
             return True
@@ -90,6 +122,22 @@ class ExperimentHoldoutActionBase(BaseAction):
     def prepare_context(cls, change_request, base_context: dict[str, Any]) -> dict[str, Any]:
         context = dict(base_context)
         holdout_id = change_request.intent.get("holdout_id") or change_request.resource_id
+        if _use_local_holdouts():
+            from products.experiments.backend.facade.api import get_holdout_revision
+
+            revision = get_holdout_revision(team_id=change_request.team_id, holdout_id=holdout_id)
+            context["holdout_revision"] = revision
+            context["instance"] = (
+                ObjectAccessRef(
+                    resource="experiment_holdout",
+                    id=str(revision.id),
+                    team_id=change_request.team_id,
+                    created_by_id=revision.created_by_id,
+                )
+                if revision
+                else None
+            )
+            return context
         context["instance"] = cls._load_holdout(holdout_id, change_request.team_id)
         return context
 
@@ -127,7 +175,7 @@ class UpdateExperimentHoldoutAction(ExperimentHoldoutActionBase):
         return {
             "holdout_id": holdout.id,
             "holdout_name": holdout.name,
-            "current_state": {"exclusion_percentage": _exclusion_percentage(holdout.filters)},
+            "current_state": _current_state(holdout),
             "gated_changes": {"exclusion_percentage": _exclusion_percentage(change.get("filters"))},
             "desired_filters": change.get("filters"),
             "desired_changes": {field: change[field] for field in HOLDOUT_WRITABLE_FIELDS if field in change},
@@ -136,6 +184,23 @@ class UpdateExperimentHoldoutAction(ExperimentHoldoutActionBase):
 
     @classmethod
     def apply(cls, validated_intent: dict[str, Any], user, context: Optional[dict[str, Any]] = None) -> Any:
+        if _use_local_holdouts():
+            from products.experiments.backend.facade.api import change_holdout
+            from products.experiments.backend.facade.contracts import HoldoutEdit
+
+            if not context or cls.check_staleness(validated_intent, context):
+                raise PreconditionFailed("The holdout or its linked experiments changed. Review them again.")
+            changes = validated_intent["desired_changes"]
+            edit = HoldoutEdit(
+                fields_set=frozenset(changes),
+                name=changes.get("name", ""),
+                description=changes.get("description"),
+                exclusion_percentage=_exclusion_percentage(changes.get("filters")),
+            )
+            return change_holdout(
+                team=context["team"], user=user, expected=context["holdout_revision"], edit=edit, approved=True
+            )
+
         from ee.clickhouse.views.experiment_holdouts import ExperimentHoldoutSerializer
 
         holdout = context.get("instance") if context else None
@@ -212,13 +277,24 @@ class DeleteExperimentHoldoutAction(ExperimentHoldoutActionBase):
         return {
             "holdout_id": holdout.id,
             "holdout_name": holdout.name,
-            "current_state": {"exclusion_percentage": _exclusion_percentage(holdout.filters)},
+            "current_state": _current_state(holdout),
             "gated_changes": {"deleted": True},
             "affected_experiments": _affected_experiments(holdout),
         }
 
     @classmethod
     def apply(cls, validated_intent: dict[str, Any], user, context: Optional[dict[str, Any]] = None) -> Any:
+        if _use_local_holdouts():
+            from products.experiments.backend.facade.api import change_holdout
+
+            if context and context.get("holdout_revision") is None:
+                return None
+            if not context or cls.check_staleness(validated_intent, context):
+                raise PreconditionFailed("The holdout or its linked experiments changed. Review them again.")
+            return change_holdout(
+                team=context["team"], user=user, expected=context["holdout_revision"], edit=None, approved=True
+            )
+
         from ee.clickhouse.views.experiment_holdouts import delete_holdout_and_clear_flags
 
         holdout = context.get("instance") if context else None

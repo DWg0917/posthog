@@ -1,6 +1,9 @@
 <title>{{ page_title|default:"PostHog" }}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta charset="utf-8">
+{% if stable_chunks_importmap_script %}
+    <script nonce="{{ request.csp_nonce }}" src="/static/{{ stable_chunks_importmap_script }}"></script>
+{% endif %}
 {% if posthog_app_context.deferred %}
     {# Starts before anything else in the page, so the request runs while the JS downloads. #}
     {# The page's project path makes the fetch load the page's project, even when another tab has switched the saved one. #}
@@ -95,7 +98,11 @@
 {% if stripe_public_key %}
     <script nonce="{{ request.csp_nonce }}">window.STRIPE_PUBLIC_KEY = '{{ stripe_public_key | escapejs }}';</script>
 {% endif %}
-{{ posthog_app_context|page_json_script:"posthog-app-context" }}
+{% if stable_chunks_importmap_script %}
+    {{ posthog_app_context|compact_app_context }}
+{% else %}
+    {{ posthog_app_context|page_json_script:"posthog-app-context" }}
+{% endif %}
 <script nonce="{{ request.csp_nonce }}" id='posthog-app-user-preload'>
     window.POSTHOG_APP_CONTEXT = JSON.parse(document.getElementById('posthog-app-context').textContent);
     {# Inject the expected location of JS bundle, #}

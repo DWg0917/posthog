@@ -21,6 +21,7 @@ from posthog.exceptions_capture import capture_exception
 from posthog.models import User
 from posthog.models.oauth import OAuthAccessToken
 from posthog.permissions import APIScopePermission
+from posthog.settings import EE_AVAILABLE
 from posthog.storage.gateway_credential_cache import GATEWAY_CREDENTIAL_REQUIRED_SCOPE, oauth_credential_authorized
 from posthog.temporal.oauth import POSTHOG_CODE_OAUTH_APP_CLIENT_IDS
 from posthog.utils import get_trusted_client_ip
@@ -58,7 +59,8 @@ from products.tasks.backend.presentation.serializers import (
     TaskRunErrorResponseSerializer,
 )
 
-from ee.billing.quota_limiting import team_quota_snapshot
+if EE_AVAILABLE:
+    from ee.billing.quota_limiting import team_quota_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -355,6 +357,8 @@ class DesktopAccessViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     @action(detail=False, methods=["get"], url_path="usage", required_scopes=["llm_gateway:read"])
     def usage(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """The legacy gateway's `/v1/usage/posthog_code` body, from Django's own quota state."""
+        if not EE_AVAILABLE:
+            return Response(status=status.HTTP_503_SERVICE_UNAVAILABLE)
         snapshot = team_quota_snapshot(self.team)
         limited = snapshot["limited"]
         bucket = limited.get("posthog_code_credits") or {}

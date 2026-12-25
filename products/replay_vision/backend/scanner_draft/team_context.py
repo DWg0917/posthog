@@ -8,6 +8,7 @@ import structlog
 from posthog.llm.semantic_enrichment import get_team_business_context
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.settings import EE_AVAILABLE
 
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import ResourceType
@@ -15,7 +16,10 @@ from products.authorization.backend.presentation.querysets import filter_queryse
 from products.replay_vision.backend.core.scanners.stored_config import ClassifierConfig, parse_scanner_config
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 
-from ee.hogai.utils.feature_flags import is_core_memory_disabled
+if EE_AVAILABLE:
+    from ee.hogai.utils.feature_flags import is_core_memory_disabled
+else:
+    from posthog.llm.local_context import is_core_memory_disabled
 
 from . import draft_result
 

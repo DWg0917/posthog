@@ -11,6 +11,7 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { dayjs } from 'lib/dayjs'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 import { NotebookTarget } from 'scenes/notebooks/types'
 import { organizationLogic } from 'scenes/organizationLogic'
@@ -150,6 +151,200 @@ describe('maxThreadLogic', () => {
                     id: 'mock-assistant-msg-1',
                 },
             ],
+        })
+    })
+
+    describe('private chat delivery', () => {
+        beforeEach(() => {
+            preflightLogic.actions.loadPreflightSuccess({
+                ...preflightLogic.values.preflight!,
+                self_managed_ai_provider: null,
+            })
+        })
+
+        function savedReply(traceId: string): ConversationDetail {
+            return {
+                ...MOCK_CONVERSATION,
+                id: logic.props.conversationId,
+                messages: [
+                    { type: AssistantMessageType.Human, content: '/events', trace_id: traceId, id: 'question' },
+                    { type: AssistantMessageType.Assistant, content: '本周统计', id: 'reply' },
+                ],
+            }
+        }
+
+        function expectSavedReply(): void {
+            expect(logic.values.threadRaw).toMatchObject([
+                { type: AssistantMessageType.Human, content: '/events' },
+                { type: AssistantMessageType.Assistant, content: '本周统计' },
+            ])
+        }
+
+        it.each(['empty', 'partial', 'disconnected'])(
+            'recovers a %s stream without resending the prompt',
+            async (kind) => {
+                const stream = mockStream(
+                    kind === 'partial'
+                        ? ['event: message\ndata: {"type":"ai","id":"temp-reply","content":"本"}\n\n']
+                        : []
+                )
+                if (kind === 'disconnected') {
+                    stream.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+                }
+                jest.spyOn(api.conversations, 'get').mockImplementation(async () => savedReply(logic.values.traceId!))
+
+                await expectLogic(logic, () => {
+                    logic.actions.streamConversation(
+                        { conversation: MOCK_CONVERSATION_ID, content: '/events', agent_mode: null },
+                        0
+                    )
+                }).toDispatchActions(['streamConversation', 'completeThreadGeneration'])
+
+                expect(stream).toHaveBeenCalledTimes(1)
+                expectSavedReply()
+                expect(logic.values.streamingActive).toBe(false)
+            }
+        )
+
+        function stalledStream(): jest.SpyInstance {
+            // The first homepage turn has a client-generated ID and no saved conversation to poll on mount.
+            logic.unmount()
+            maxLogicInstance.actions.startNewConversation()
+            logic = maxThreadLogic({ panelId: 'test', conversationId: maxLogicInstance.values.threadLogicKey })
+            logic.mount()
+            return jest.spyOn(api.conversations, 'stream').mockImplementation(
+                (_, options) =>
+                    new Promise<Response>((_, reject) => {
+                        options?.signal?.addEventListener('abort', () =>
+                            reject(new DOMException('Stopped', 'AbortError'))
+                        )
+                    })
+            )
+        }
+
+        it('waits for the matching saved reply when the response stays open', async () => {
+            jest.useFakeTimers()
+            try {
+                const stream = stalledStream()
+                const read = jest
+                    .spyOn(api.conversations, 'get')
+                    .mockImplementationOnce(async () => ({
+                        ...savedReply(logic.values.traceId!),
+                        status: ConversationStatus.InProgress,
+                    }))
+                    .mockImplementation(async () => savedReply(logic.values.traceId!))
+                logic.actions.streamConversation(
+                    { conversation: logic.props.conversationId, content: '/events', agent_mode: null },
+                    0
+                )
+
+                await jest.advanceTimersByTimeAsync(5000)
+                expect(read).toHaveBeenCalledTimes(1)
+                expect(logic.values.threadRaw).toHaveLength(1)
+                expect(logic.values.streamingActive).toBe(true)
+
+                await jest.advanceTimersByTimeAsync(5000)
+                expect(stream).toHaveBeenCalledTimes(1)
+                expectSavedReply()
+                expect(logic.values.streamingActive).toBe(false)
+                const reads = read.mock.calls.length
+                await jest.advanceTimersByTimeAsync(15000)
+                expect(read).toHaveBeenCalledTimes(reads)
+            } finally {
+                jest.useRealTimers()
+            }
+        })
+
+        it.each(['cancel', 'switch'])('ignores a late reply after a %s', async (action) => {
+            jest.useFakeTimers()
+            try {
+                const stream = stalledStream()
+                let resolveRead!: (value: ConversationDetail) => void
+                const read = jest.spyOn(api.conversations, 'get').mockReturnValueOnce(
+                    new Promise<ConversationDetail>((resolve) => {
+                        resolveRead = resolve
+                    })
+                )
+                logic.actions.streamConversation(
+                    { conversation: logic.props.conversationId, content: '/events', agent_mode: null },
+                    0
+                )
+
+                await jest.advanceTimersByTimeAsync(5000)
+                expect(read).toHaveBeenCalledTimes(1)
+                const saved = savedReply(logic.values.traceId!)
+                if (action === 'switch') {
+                    maxLogicInstance.actions.setConversationId('another-thread')
+                } else {
+                    logic.cache.generationController.abort()
+                }
+                resolveRead(saved)
+                await jest.advanceTimersByTimeAsync(1)
+                expect(stream).toHaveBeenCalledTimes(1)
+                expect(logic.values.threadRaw.some((message) => message.id === 'reply')).toBe(false)
+                logic.cache.generationController?.abort()
+                await jest.advanceTimersByTimeAsync(1)
+            } finally {
+                jest.useRealTimers()
+            }
+        })
+
+        it('restores a saved reply that became available after the stream closed', async () => {
+            const stream = mockStream([])
+            jest.spyOn(api.conversations, 'get').mockResolvedValue({ ...MOCK_IN_PROGRESS_CONVERSATION, messages: [] })
+            await expectLogic(logic, () => {
+                logic.actions.streamConversation(
+                    { conversation: MOCK_CONVERSATION_ID, content: '/events', agent_mode: null },
+                    0
+                )
+            }).toDispatchActions(['completeThreadGeneration'])
+
+            expect(logic.values.threadRaw.at(-1)?.type).toBe(AssistantMessageType.Failure)
+            logic.actions.loadConversationHistorySuccess([savedReply(logic.values.traceId!)])
+            expectSavedReply()
+            expect(stream).toHaveBeenCalledTimes(1)
+        })
+
+        it('never restores an earlier turn with identical text', async () => {
+            const stream = mockStream([])
+            jest.spyOn(api.conversations, 'get').mockResolvedValue(savedReply('old-trace'))
+
+            await expectLogic(logic, () => {
+                logic.actions.streamConversation(
+                    { conversation: MOCK_CONVERSATION_ID, content: '/events', agent_mode: null },
+                    0
+                )
+            }).toDispatchActions(['streamConversation', 'completeThreadGeneration'])
+
+            expect(stream).toHaveBeenCalledTimes(1)
+            expect(logic.values.threadRaw.at(-1)?.type).toBe(AssistantMessageType.Failure)
+        })
+
+        it('preserves Chinese characters split across network chunks', async () => {
+            const bytes = new TextEncoder().encode(
+                'event: message\ndata: {"type":"ai","id":"reply","content":"本周统计"}\n\n'
+            )
+            const split = bytes.findIndex((byte) => byte > 127) + 1
+            const read = jest
+                .fn()
+                .mockResolvedValueOnce({ value: bytes.slice(0, split), done: false })
+                .mockResolvedValueOnce({ value: bytes.slice(split), done: false })
+                .mockResolvedValueOnce({ done: true })
+            jest.spyOn(api.conversations, 'stream').mockResolvedValue({
+                body: { getReader: () => ({ read }) },
+            } as unknown as Response)
+
+            await expectLogic(logic, () => {
+                logic.actions.streamConversation(
+                    { conversation: MOCK_CONVERSATION_ID, content: '/events', agent_mode: null },
+                    0
+                )
+            }).toDispatchActions(['streamConversation', 'completeThreadGeneration'])
+
+            expect(logic.values.threadRaw.at(-1)).toMatchObject({
+                type: AssistantMessageType.Assistant,
+                content: '本周统计',
+            })
         })
     })
 

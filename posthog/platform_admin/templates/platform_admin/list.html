@@ -1,0 +1,63 @@
+{% load platform_ui %}
+<div class="grid-scroll" tabindex="0" role="region" aria-label="企业数据">
+<table class="adaptive">
+    <thead><tr><th>企业</th>
+    {% if section == 'ai' %}
+        <th>模型</th><th>数据处理授权</th><th class="num">调用 / 月额度</th>
+    {% elif section == "usage" or section == "billing" %}
+        <th class="num">事件量</th>
+        {% if section == "billing" %}<th class="num">单价 / 百万条</th><th class="num">估算费用</th>
+        {% else %}<th class="num">当前预警线</th><th class="num">AI 调用</th>{% endif %}
+        <th>更新时间（UTC）</th>
+    {% else %}
+        <th>套餐</th><th>订阅状态</th>
+        {% if section == "subscriptions" %}<th>生效日</th><th>到期日</th>
+        {% else %}<th class="num">项目</th><th class="num">成员</th>{% if section == "overview" %}<th class="num">本月事件</th>{% endif %}{% endif %}
+    {% endif %}
+    <th class="num">操作</th></tr></thead>
+    <tbody>
+    {% for c in companies %}
+        {% url 'platform_admin:organization' c.org.pk as detail %}
+        <tr>
+            <td><a class="strong" href="{{ detail }}?month={{ month }}">{{ c.org.name }}</a>
+                {% if c.org.is_pending_deletion %}<span class="badge bad">待删除</span>{% elif c.org.is_active == False %}<span class="badge bad">已停用</span>{% endif %}
+                {% for warning in c.warnings %}<small class="alert">{{ warning }}</small>{% endfor %}</td>
+            {% if section == 'ai' %}
+                <td data-column="模型">{% if c.policy.ai_limit == 0 %}<span class="badge">已关闭</span>{% else %}{{ c.model }}{% endif %}</td>
+                <td data-column="数据处理授权">{{ c.org.is_ai_data_processing_approved|yesno:"已同意,待同意,待同意" }}</td>
+                <td data-column="调用 / 月额度" class="num">{{ c.calls|quantity }} / {{ c.policy.ai_limit|limit_label }}</td>
+            {% elif section == "usage" or section == "billing" %}
+                <td data-column="事件量" class="num">{{ c.events|quantity }}</td>
+                {% if section == "billing" %}
+                    <td data-column="单价 / 百万条" class="num">¥ {{ c.price }}</td><td data-column="估算费用" class="num">{% if c.cost %}¥ {{ c.cost }}{% else %}未统计{% endif %}</td>
+                {% else %}
+                    <td data-column="当前预警线" class="num">{{ c.policy.event_budget|limit_label }}</td><td data-column="AI 调用" class="num">{{ c.calls|quantity }}</td>
+                {% endif %}
+                <td data-column="更新时间（UTC）">{{ c.usage.refreshed_at|date:"Y-m-d H:i"|default:"待更新" }}</td>
+            {% else %}
+                <td data-column="套餐">{{ c.account.plan.name|default:"部署默认" }}</td>
+                <td data-column="订阅状态">{% include "platform_admin/status.html" %}</td>
+                {% if section == "subscriptions" %}
+                    <td data-column="生效日">{{ c.account.starts_on|date:"Y-m-d"|default:"待分配" }}</td>
+                    <td data-column="到期日">{% if c.account.plan %}{{ c.account.ends_on|date:"Y-m-d"|default:"长期" }}{% else %}待分配{% endif %}</td>
+                {% else %}
+                    <td data-column="项目" class="num">{{ c.org.project_count }}</td><td data-column="成员" class="num">{{ c.org.member_count }}</td>
+                    {% if section == "overview" %}<td data-column="本月事件" class="num">{{ c.events|quantity }}</td>{% endif %}
+                {% endif %}
+            {% endif %}
+            <td class="row-actions"><div class="actions end">
+                {% if can_manage and not c.org.is_pending_deletion %}
+                    {% if section == "subscriptions" %}
+                        {% if c.account.renewable %}<a href="{% url 'platform_admin:change' 'renew' c.org.pk %}">续期</a>
+                        {% else %}<a href="{% url 'platform_admin:change' 'assign' c.org.pk %}">{% if c.account.plan %}更换套餐{% else %}分配套餐{% endif %}</a>{% endif %}
+                    {% elif section == "billing" %}<a href="{% url 'platform_admin:change' 'price' c.org.pk %}">调价</a>
+                    {% elif section == "ai" %}<a href="{% url 'platform_admin:change' 'ai' c.org.pk %}">配置</a>
+                    {% endif %}
+                {% endif %}
+                <a href="{{ detail }}?month={{ month }}">详情 →</a>
+            </div></td>
+        </tr>
+    {% empty %}<tr><td colspan="7" class="empty">没有匹配的企业。<a href="{% url 'platform_admin:section' section %}">清除筛选</a></td></tr>{% endfor %}
+    </tbody>
+</table>
+</div>

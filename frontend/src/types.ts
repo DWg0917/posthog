@@ -4594,6 +4594,9 @@ export interface PreflightStatus {
     licensed_users_available?: number | null
     openai_available?: boolean
     anthropic_available?: boolean
+    self_managed_billing?: boolean
+    self_managed_ai_provider?: string | null
+    self_managed_ai_demo?: boolean
     site_url?: string
     instance_preferences?: InstancePreferencesInterface
     buffer_conversion_seconds?: number
@@ -5083,6 +5086,14 @@ export interface AppContext {
     persisted_feature_flags?: string[] | Record<string, string | boolean>
     /** Whether the server's access gate gives this user PostHog AI 2.0. Absent when no user is signed in. */
     posthog_ai_access?: boolean
+    self_managed_billing?: {
+        organization_id: string
+        operator: boolean
+        plan: string | null
+        state: 'default' | 'scheduled' | 'active' | 'expired' | 'cancelled'
+        starts_on: string | null
+        ends_on: string | null
+    }
     anonymous: boolean
     effective_resource_access_control: Record<AccessControlResourceType, AccessControlLevel>
     resource_access_control: Record<AccessControlResourceType, AccessControlLevel>

@@ -1,6 +1,8 @@
 import datetime as dt
 from uuid import UUID
 
+from django.test import override_settings
+
 from parameterized import parameterized
 
 from posthog.schema import TraceSpansQuery
@@ -40,11 +42,13 @@ class TestTracePagination(_TraceSpansTestBase):
                 f"('019e8759-0000-0000-0001-{span_no:012d}', {cls.team.id}, '{trace_id}', "
                 f"'{span_id}', '{parent}', 'op-{span_no}', 2, "
                 f"'{start.strftime('%Y-%m-%d %H:%M:%S.%f')}', '{end.strftime('%Y-%m-%d %H:%M:%S.%f')}', "
-                f"'{start.strftime('%Y-%m-%d %H:%M:%S.%f')}', 0, 'web')"
+                f"'{start.strftime('%Y-%m-%d %H:%M:%S.%f')}', 0, 'web', "
+                "map('http.method__str', 'GET'), map('service.version', 'test'), ['{}'])"
             )
         sync_execute(
             "INSERT INTO trace_spans (uuid, team_id, trace_id, span_id, parent_span_id, name, kind, "
-            "timestamp, end_time, observed_timestamp, status_code, service_name) VALUES " + ",".join(rows)
+            "timestamp, end_time, observed_timestamp, status_code, service_name, attributes_map_str, resource_attributes, events) VALUES "
+            + ",".join(rows)
         )
 
     def _fetch_page(self, date_range: dict | None, offset: int = 0) -> dict:
@@ -108,6 +112,27 @@ class TestTracePagination(_TraceSpansTestBase):
         rows = self._execute(query)
         self.assertTrue(rows)
         self.assertEqual({row[1] for row in rows}, {(1).to_bytes(16, "big").hex().upper()})
+
+    @parameterized.expand([("grouped", False), ("flat", True)])
+    @override_settings(
+        SELF_MANAGED_CLICKHOUSE_CLUSTER=True,
+        SELF_MANAGED_SHARD_LOGS_AND_TRACES=True,
+        EE_AVAILABLE=False,
+        CLOUD_DEPLOYMENT=None,
+    )
+    def test_undated_sharded_lookup_is_independent_of_part_names(self, _name: str, flat: bool):
+        query = TraceSpansQuery(traceId=STORED_HEX, limit=1, prefetchSpans=SPAN_COUNT, flatSpans=flat)
+        where = TraceSpansQueryRunner(query, self.team).to_query().where
+        assert where is not None
+        self.assertNotIn("_part_offset", where.to_hogql())
+        self.assertIn(_b64(bytes.fromhex(STORED_HEX)), where.to_hogql())
+        rows = self._execute(query)
+        self.assertTrue(rows)
+        self.assertEqual({row[1] for row in rows}, {STORED_HEX.upper()})
+        for row in rows:
+            self.assertEqual(row[14], {"http.method": "GET"})
+            self.assertEqual(row[15], {"service.version": "test"})
+            self.assertEqual(row[17], ["{}"])
 
     # BASE is older than any default window, so a found trace also proves the lookup has no date bound.
     @parameterized.expand(

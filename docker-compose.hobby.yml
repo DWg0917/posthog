@@ -62,6 +62,7 @@ x-batch-exports: &batch-exports
     BATCH_EXPORTS_ENABLED: ${BATCH_EXPORTS_ENABLED:-false}
 
 x-instance-config: &instance-config
+    OIDC_RSA_PRIVATE_KEY: ${OIDC_RSA_PRIVATE_KEY:-}
     EMAIL_ENABLED: ${EMAIL_ENABLED:-}
     EMAIL_HOST: ${EMAIL_HOST:-}
     EMAIL_PORT: ${EMAIL_PORT:-}

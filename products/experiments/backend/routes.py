@@ -1,5 +1,5 @@
 from posthog.api.routing import RouterRegistry
-from posthog.settings import EE_AVAILABLE
+from posthog.settings import EE_AVAILABLE, SELF_MANAGED_LOCAL_FEATURES
 
 from products.experiments.backend.presentation.web_experiments import WebExperimentViewSet, web_experiments
 
@@ -13,16 +13,16 @@ def register_routes(routers: RouterRegistry) -> None:
     # The web experiments API does not need EE, so it registers before the EE gate.
     routers.projects.register(r"web_experiments", WebExperimentViewSet, "web_experiments", ["project_id"])
 
-    # The holdout viewset lives in `ee/clickhouse/views/`, and the experiments and saved metric
-    # viewsets live in `products/experiments/backend/presentation/`. All three are EE-only, so
-    # these routes register only when EE is installed.
-    if not EE_AVAILABLE:
+    if not (EE_AVAILABLE or SELF_MANAGED_LOCAL_FEATURES):
         return
+
+    if EE_AVAILABLE:
+        from ee.clickhouse.views.experiment_holdouts import ExperimentHoldoutViewSet
+    else:
+        from products.experiments.backend.presentation.local_holdouts import ExperimentHoldoutViewSet
 
     from products.experiments.backend.presentation.saved_metrics import ExperimentSavedMetricViewSet
     from products.experiments.backend.presentation.views import EnterpriseExperimentsViewSet
-
-    from ee.clickhouse.views.experiment_holdouts import ExperimentHoldoutViewSet
 
     routers.projects.register(r"experiments", EnterpriseExperimentsViewSet, "project_experiments", ["project_id"])
     routers.projects.register(

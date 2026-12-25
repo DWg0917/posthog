@@ -54,6 +54,7 @@ export interface SettingsVisibilityGates {
     currentOrganization: OrganizationType | null
     hasOrganizationIntegrations: boolean
     billingEntryUrl: string | null
+    selfManagedBilling?: boolean
     isAdminOrOwner: boolean | null
     isStaff: boolean
 }
@@ -69,7 +70,9 @@ export const visibleSettingsSections = (source: SettingSection[], gates: Setting
     const sections = source.filter(
         (section) =>
             matchesFlagDefinition(section.flag, gates.featureFlags) &&
-            !(section.hideSelfHost && !gates.isCloudOrDev) &&
+            (!section.hideSelfHost ||
+                gates.isCloudOrDev ||
+                (section.id === 'organization-billing' && gates.selfManagedBilling)) &&
             // Explicit gates to avoid showing this in the sidebar when the use doesn't have access to it
             (section.id !== 'organization-integrations' || gates.hasOrganizationIntegrations) &&
             (section.id !== 'organization-billing' || !!gates.billingEntryUrl) &&

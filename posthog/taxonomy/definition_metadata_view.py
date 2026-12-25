@@ -10,7 +10,7 @@ from typing import Literal, TypeVar
 
 from django.db.models import Model
 
-from posthog.models import User
+from posthog.models import Team, User
 
 from products.event_definitions.backend.facade.contracts import DefinitionMetadata
 
@@ -26,17 +26,19 @@ METADATA_FIELDS: dict[DefinitionKind, tuple[str, ...]] = {
 _USER_FIELDS = ("owner", "updated_by", "verified_by")
 
 
-def with_metadata(kind: DefinitionKind, definition: D, metadata: DefinitionMetadata | None) -> D:
+def with_metadata(
+    kind: DefinitionKind, definition: D, metadata: DefinitionMetadata | None, *, team: Team | None = None
+) -> D:
     """Set the metadata on the definition, and the users it names. A definition nobody edited gets the defaults."""
     values = metadata or DefinitionMetadata(definition_id=definition.pk, description="")
     for name in METADATA_FIELDS[kind]:
         value = getattr(values, name)
         setattr(definition, name, list(value) if isinstance(value, tuple) else value)
-    attach_metadata_users([definition])
+    attach_metadata_users([definition], team=team)
     return definition
 
 
-def attach_metadata_users(definitions: Iterable[Model]) -> None:
+def attach_metadata_users(definitions: Iterable[Model], *, team: Team | None = None) -> None:
     """Load the owner, updater and verifier of every definition in one query, and set them on each."""
     definitions = list(definitions)
     user_ids = {
@@ -45,7 +47,10 @@ def attach_metadata_users(definitions: Iterable[Model]) -> None:
         for name in _USER_FIELDS
         if (user_id := getattr(definition, f"{name}_id", None)) is not None
     }
-    users = User.objects.in_bulk(user_ids) if user_ids else {}
+    users = {}
+    if user_ids:
+        queryset = team.all_users_with_access() if team is not None else User.objects.all()
+        users = queryset.in_bulk(user_ids)
     for definition in definitions:
         for name in _USER_FIELDS:
             if hasattr(definition, f"{name}_id"):

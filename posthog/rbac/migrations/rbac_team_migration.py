@@ -1,3 +1,5 @@
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 
 import structlog
@@ -7,7 +9,8 @@ from posthog.models.organization import Organization, OrganizationMembership
 
 from products.access_control.backend.models.access_control import AccessControl
 
-from ee.models.explicit_team_membership import ExplicitTeamMembership
+if settings.EE_AVAILABLE:
+    from ee.models.explicit_team_membership import ExplicitTeamMembership
 
 logger = structlog.get_logger(__name__)
 
@@ -21,6 +24,12 @@ def rbac_team_access_control_migration(organization_id: int):
     try:
         with transaction.atomic():
             organization = Organization.objects.get(id=organization_id)
+            if not settings.EE_AVAILABLE:
+                if organization.teams.filter(access_control=True).exists():
+                    raise ImproperlyConfigured(
+                        "Legacy team memberships must be migrated before switching to local access."
+                    )
+                return
             for team in organization.teams.all():
                 try:
                     # Skip if access control is already disabled

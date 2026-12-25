@@ -1,0 +1,39 @@
+{% extends "platform_admin/base.html" %}
+{% block subtitle %}{% if target_name %}<p class="subtle">操作对象　<strong>{{ target_name }}</strong></p>{% endif %}{% endblock %}
+{% block content %}
+<div class="editor">
+    {% if hint %}<div class="notice {% if danger %}warn{% endif %}">{{ hint }}</div>{% endif %}
+    {% if previous_end %}<p class="notice">原到期日为 {{ previous_end|date:"Y-m-d" }}（UTC），当日仍可使用套餐权益。</p>{% endif %}
+    {% if form.plan and not form.plan.field.queryset.exists %}
+        <p class="notice warn">请先<a href="{% url 'platform_admin:new' 'plan' %}">创建套餐</a>，或在<a href="{% url 'platform_admin:section' 'plans' %}">套餐管理</a>恢复已下架的套餐。</p>
+    {% endif %}
+    <form method="post" class="panel fields">
+        {% csrf_token %}
+        {% if form.errors %}<div role="alert" class="notice error">
+            {% if form.non_field_errors %}{{ form.non_field_errors }}{% else %}请检查下方标记的字段。{% endif %}
+            {% for field in form.hidden_fields %}{% if field.errors %}此表单已失效，请重新打开页面。{% endif %}{% endfor %}
+        </div>{% endif %}
+        {% for field in form.hidden_fields %}{{ field }}{% endfor %}
+        {% for field in form.visible_fields %}
+            {% if field.name == 'options' %}
+                <fieldset><legend>{{ field.label }}</legend>{{ field }}{{ field.errors }}</fieldset>
+            {% else %}
+                <div class="field">
+                    {% if field.field.widget.input_type == 'checkbox' %}
+                        <label>{{ field }} {{ field.label }}</label>
+                    {% else %}
+                        <label for="{{ field.id_for_label }}">{{ field.label }}{% if not field.field.required %}<span class="muted">（选填）</span>{% endif %}</label>
+                        {{ field }}
+                    {% endif %}
+                    {% if field.help_text %}<small id="{{ field.auto_id }}_helptext">{{ field.help_text }}</small>{% endif %}
+                    {{ field.errors }}
+                </div>
+            {% endif %}
+        {% endfor %}
+        <div class="actions">
+            <button class="{% if danger %}danger{% else %}primary{% endif %}">{{ title }}</button>
+            <a class="button" href="{{ return_to }}">返回</a>
+        </div>
+    </form>
+</div>
+{% endblock %}

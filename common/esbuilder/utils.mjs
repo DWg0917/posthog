@@ -171,7 +171,7 @@ export function copyIndexHtml(
                   ? cssLoaderScript(cssFile, cssFileFallback)
                   : ''
 
-        return `<script nonce="{{ request.csp_nonce }}" type="application/javascript">
+        const source = `
                     // The stylesheet link is added just below, at runtime, so a slow CSS fetch does
                     // not hold up these boot scripts. The loader publishes window.ESBUILD_CSS_READY,
                     // and the app entry waits on it before its first render, so React does not paint
@@ -179,7 +179,9 @@ export function copyIndexHtml(
                     ${cssLoader}
                     ${scriptCode}
                     ${chunkCode}
-                </script>`
+                `
+        const body = isStable && stable.renderBootScript ? stable.renderBootScript(source) : source
+        return `<script nonce="{{ request.csp_nonce }}" type="application/javascript">${body}</script>`
     }
 
     // With stable chunk names built, the backend picks the boot variant per request. See

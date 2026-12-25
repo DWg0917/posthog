@@ -404,12 +404,15 @@ class MatrixManager:
             ("Persons", GET_PERSON_COUNT_FOR_TEAM, self._persons_created),
             ("Person distinct IDs", GET_PERSON_DISTINCT_ID2_COUNT_FOR_TEAM, self._person_distinct_ids_created),
             ("Events", "SELECT count() FROM events WHERE team_id = %(team_id)s", self._events_created),
-            (
-                "Native events",
-                "SELECT count() FROM events_json WHERE team_id = %(team_id)s AND event != '$feature_flag_called'",
-                self._native_events_created,
-            ),
         ]
+        if not settings.SELF_MANAGED_EVENTS_SINGLE_WRITE or settings.EE_AVAILABLE:
+            expected_counts.append(
+                (
+                    "Native events",
+                    "SELECT count() FROM events_json WHERE team_id = %(team_id)s AND event != '$feature_flag_called'",
+                    self._native_events_created,
+                )
+            )
         MAX_WAIT_ITERATIONS = 600  # 600 * 0.5s = 300 seconds
         for i in range(MAX_WAIT_ITERATIONS):
             counts = [

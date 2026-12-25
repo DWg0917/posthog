@@ -29,6 +29,7 @@ from dateutil.rrule import (
     weekday as rrule_weekday,
 )
 
+from posthog.cloud_utils import uses_local_access
 from posthog.constants import AvailableFeature
 from posthog.event_usage import report_user_action
 from posthog.exceptions_capture import capture_exception
@@ -358,8 +359,9 @@ class Subscription(ModelActivityMixin, models.Model):
             and start_date.strftime("%A").lower() not in byweekday
         ):
             return None
-        # Buffer of 15 minutes since we might run a bit early — never schedule into the past.
-        now = timezone.now() + timedelta(minutes=15)
+        now = timezone.now()
+        if not uses_local_access():
+            now += timedelta(minutes=15)
         return Subscription._build_rrule(**rrule_fields).after(dt=max(from_dt or now, now), inc=False)
 
     @property

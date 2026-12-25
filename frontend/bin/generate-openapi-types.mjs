@@ -242,7 +242,11 @@ function buildGroupedSchemasByOutput(schema, mappings) {
 
             // Priority 1: Tag matches product folder (includes auto-tags from backend)
             const product = tags.map((tag) => resolveTagToProduct(tag, mappings)).find((product) => product !== null)
-            if (product) {
+            // The two deployments serve different operations at the same billing URLs.
+            if (operationId.startsWith('local_billing_')) {
+                outputDir = path.resolve(productsDir, 'billing', 'frontend', 'local', 'generated')
+                routingMethod = 'tag'
+            } else if (product) {
                 outputDir = resolveProductToOutputDir(product, mappings.productFoldersOnDisk)
                 routingMethod = 'tag'
             }

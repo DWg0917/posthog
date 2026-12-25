@@ -1,0 +1,64 @@
+{% load platform_ui %}<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="robots" content="noindex,nofollow">
+    <meta name="referrer" content="same-origin">
+    <title>{{ title }} · PostHog 平台运营</title>
+    <style nonce="{{ request.csp_nonce }}">{% include "platform_admin/console.css" %}</style>
+</head>
+<body>
+<a class="skip" href="#main">跳到正文</a>
+<div class="layout">
+    <aside>
+        <a class="brand" href="{% url 'platform_admin:overview' %}" aria-label="PostHog 平台总览">
+            <svg width="31" height="27" viewBox="0 0 31 27" aria-hidden="true">
+                <path fill="#f9bd27" d="M2 3a2 2 0 0 1 3-1l23 21a1 1 0 0 1-1 2H5a3 3 0 0 1-3-3Z"/>
+                <path fill="#f3693f" d="M2 12 15 25H5a3 3 0 0 1-3-3Z"/><path d="M9 6h7l8 8h-7Z" fill="#3c7cde"/>
+                <circle cx="21" cy="21" r="1.6" fill="#172534"/>
+            </svg>
+            PostHog
+        </a>
+        <nav aria-label="平台运营">
+            {% for key, label in sections.items %}
+                {% if key == 'overview' %}<span class="nav-label">运营</span>{% elif key == 'usage' %}<span class="nav-label">用量与服务</span>{% elif key == 'system' %}<span class="nav-label">平台</span>{% endif %}
+                <a href="{% if key == 'overview' %}{% url 'platform_admin:overview' %}{% else %}{% url 'platform_admin:section' key %}{% endif %}" {% if key == section %}aria-current="page"{% endif %}>
+                    {% include "platform_admin/icon.html" %}{{ label }}
+                </a>
+            {% endfor %}
+        </nav>
+        <div class="return"><a href="/">↗　返回 PostHog</a></div>
+    </aside>
+    <main id="main">
+        <div class="crumb">
+            <span>自托管平台 <span class="sep">/</span> {% if company or form %}<a href="{% url 'platform_admin:section' section %}">{% for k,l in sections.items %}{% if k == section %}{{ l }}{% endif %}{% endfor %}</a>{% else %}{{ title }}{% endif %}</span>
+            <span class="identity"><span class="avatar">{{ user.first_name|default:"P"|slice:":1"|upper }}</span> {% if can_manage %}运营管理员{% else %}只读运营员{% endif %}</span>
+        </div>
+        <div class="body">
+            {% for message in messages %}<div class="notice {{ message.tags }}" role="status">{{ message }}</div>{% endfor %}
+            <header><div><h1>{{ title }}</h1>{% block subtitle %}{% endblock %}</div><div class="actions">{% block actions %}{% endblock %}</div></header>
+            {% block content %}{% endblock %}
+        </div>
+    </main>
+</div>
+<script nonce="{{ request.csp_nonce }}">
+    for (const form of document.querySelectorAll('form[method="post"]:not([data-download])')) {
+        form.addEventListener("submit", (event) => {
+            if (form.getAttribute("aria-busy") === "true") {
+                event.preventDefault()
+                return
+            }
+            form.setAttribute("aria-busy", "true")
+            form.querySelectorAll("button").forEach((button) => button.disabled = true)
+        })
+    }
+    window.addEventListener("pageshow", () => {
+        document.querySelectorAll('form[aria-busy="true"]').forEach((form) => {
+            form.removeAttribute("aria-busy")
+            form.querySelectorAll("button").forEach((button) => button.disabled = false)
+        })
+    })
+</script>
+</body>
+</html>

@@ -1,12 +1,15 @@
 from typing import Optional
 from uuid import UUID, uuid5
 
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.utils import timezone
 
 import requests
 from celery import shared_task
 from structlog import get_logger
 
+from posthog.cloud_utils import uses_local_access
 from posthog.event_usage import groups
 from posthog.models.team.team import Team
 from posthog.ph_client import ph_scoped_capture
@@ -18,6 +21,7 @@ from posthog.utils import get_instance_region
 from products.actions.backend.facade.api import find_action_team_id
 from products.actions.backend.facade.contracts import ActionNotFound
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.services import hog_flow_schedules
 
 logger = get_logger(__name__)
 
@@ -26,6 +30,28 @@ logger = get_logger(__name__)
 MAX_RESCHEDULE_SLICES = 500
 
 WORKFLOW_CREATED_EVENT = "workflows workflow created"
+
+
+def local_workflow_scheduling_enabled() -> bool:
+    return settings.SELF_MANAGED_WORKFLOW_SCHEDULER and uses_local_access()
+
+
+@shared_task(ignore_result=True, queue=CeleryQueue.DEFAULT.value)
+def dispatch_local_workflow_schedules() -> None:
+    if not local_workflow_scheduling_enabled():
+        return
+    if not settings.WORKFLOWS_CANCEL_JWT_SECRETS:
+        raise ImproperlyConfigured("Configure workflow signing keys on the scheduler worker.")
+
+    result = hog_flow_schedules.process_due_schedules()
+    if result.failed or result.processed or result.initialized:
+        log = logger.warning if result.failed else logger.info
+        log(
+            "self_managed_workflow_schedules",
+            processed=len(result.processed),
+            initialized=len(result.initialized),
+            failed=len(result.failed),
+        )
 
 
 @shared_task(ignore_result=True, queue=CeleryQueue.DEFAULT.value)

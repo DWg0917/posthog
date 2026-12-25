@@ -33,6 +33,7 @@ from products.batch_exports.backend.hogql_source import (
     load_hogql_modifiers,
     validate_hogql_query_for_batch_export,
 )
+from products.batch_exports.backend.logic.local_storage import LocalDownloadStorage, local_exports_enabled
 from products.batch_exports.backend.models.batch_export import (
     BatchExportDestination,
     BatchExportFileDownload,
@@ -263,6 +264,14 @@ def get_file_download_url(team_id: int, run_id: UUID, part: str | None) -> str:
 
     default_expiration = dt.timedelta(seconds=settings.BATCH_EXPORTS_FILE_DOWNLOAD_EXPIRATION_SECONDS)
     expiration = _calculate_expiration_for_file_download(file_download, default_expiration=default_expiration)
+
+    if local_exports_enabled():
+        storage = LocalDownloadStorage(
+            bucket=settings.BATCH_EXPORTS_FILE_DOWNLOAD_BUCKET,
+            export_id=str(batch_export_run.batch_export_on_demand_id),
+            run_id=str(batch_export_run.pk),
+        )
+        return storage.download_url(file_download.key, int(expiration.total_seconds()))
 
     return _generate_s3_pre_signed_url(
         settings.BATCH_EXPORTS_FILE_DOWNLOAD_BUCKET,

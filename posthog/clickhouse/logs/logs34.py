@@ -1,7 +1,7 @@
 from django.conf import settings
 
 from posthog.clickhouse.kafka_engine import kafka_engine, kafka_num_consumers
-from posthog.clickhouse.table_engines import Distributed, MergeTreeEngine, ReplicationScheme
+from posthog.clickhouse.self_managed_signals import read_engine, sharded_signals_enabled, storage_engine, write_engine
 
 from .log_attributes3 import TABLE_NAME as LOG_ATTRIBUTES3_TABLE_NAME
 
@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS {settings.CLICKHOUSE_LOGS_CLUSTER_DATABASE}.{TABLE_NA
             resource_fingerprint
     )
 )
-ENGINE = {MergeTreeEngine(TABLE_NAME, replication_scheme=ReplicationScheme.REPLICATED)}
+ENGINE = {storage_engine(TABLE_NAME)}
 PARTITION BY toDate(original_expiry_timestamp)
 PRIMARY KEY (team_id, time_bucket, service_name, resource_fingerprint, severity_text, timestamp)
 ORDER BY (team_id, time_bucket, service_name, resource_fingerprint, severity_text, timestamp)
@@ -99,10 +99,7 @@ def LOGS_DISTRIBUTED_TABLE_SQL():
     return """
 CREATE OR REPLACE TABLE {database}.logs_distributed AS {database}.{table_name} ENGINE = {engine}
 """.format(
-        engine=Distributed(
-            data_table=TABLE_NAME,
-            cluster=settings.CLICKHOUSE_LOGS_CLUSTER,
-        ),
+        engine=read_engine(TABLE_NAME),
         database=settings.CLICKHOUSE_LOGS_CLUSTER_DATABASE,
         table_name=TABLE_NAME,
     )
@@ -157,7 +154,7 @@ CREATE TABLE IF NOT EXISTS {db}.writable_logs34
     `_source_topic` String,
     `_source_partition` UInt32
 )
-ENGINE = {Distributed(data_table=TABLE_NAME, cluster=settings.CLICKHOUSE_LOGS_WRITE_CLUSTER)}
+ENGINE = {write_engine(TABLE_NAME)}
 SETTINGS background_insert_batch = 1
 """
 
@@ -358,6 +355,8 @@ def KAFKA_LOGS34_AVRO_MV(
     to_table: str = TABLE_NAME, *, internal_source: bool = True, auth_type: bool = True, source_partition: bool = True
 ) -> str:
     db = settings.CLICKHOUSE_LOGS_CLUSTER_DATABASE
+    if to_table == TABLE_NAME and sharded_signals_enabled():
+        to_table = "writable_logs34"
     # `to_table` defaults to `logs34` so the historical migration 0280 (which creates this MV on the
     # logs nodes, where `logs34` is local) keeps working when replayed. Migrations 0305, 0359 and 0361 pass
     # `writable_logs34` — the Distributed(logs, posthog, logs34) table on the ingestion nodes —

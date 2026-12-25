@@ -80,6 +80,8 @@ from products.exports.backend.facade.api import render_png_export
 if TYPE_CHECKING:
     from products.exports.backend.facade.api import ExportedAsset
 
+from posthog.settings import EE_AVAILABLE
+
 from products.tasks.backend.facade import (
     access as tasks_access,
     agent_run_starts as tasks_agent_run_starts,
@@ -259,7 +261,10 @@ from products.tasks.backend.presentation.serializers import (
 from products.tasks.backend.presentation.task_review_serializers import TaskReviewQuerySerializer, TaskReviewSerializer
 from products.tasks.backend.presentation.views.artifact_preview import create_artifact_preview_url
 
-from ee.hogai.utils.aio import async_to_sync
+if EE_AVAILABLE:
+    from ee.hogai.utils.aio import async_to_sync
+else:
+    from posthog.sync_stream import iter_async_stream as async_to_sync
 
 
 class OctetStreamParser(BaseParser):

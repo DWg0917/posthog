@@ -11,14 +11,14 @@ import { MaxThreadLogicProps, maxThreadLogic } from 'scenes/max/maxThreadLogic'
 import { SceneContentFallback } from 'scenes/SceneContentFallback'
 
 import { aiFirstHomepageLogic } from './aiFirstHomepageLogic'
-import { HOMEPAGE_TAB_ID } from './constants'
+import { HOMEPAGE_CHAT_PROPS, HOMEPAGE_TAB_ID } from './constants'
 
 const Thread = lazyWithRetry(() => import('scenes/max/Thread').then((m) => ({ default: m.Thread })))
 
 export function HomepageThread(): JSX.Element {
     const { query } = useValues(aiFirstHomepageLogic)
-    const { threadLogicKey, conversation } = useValues(maxLogic({ panelId: HOMEPAGE_TAB_ID }))
-    const { askMax, setQuestion } = useActions(maxLogic({ panelId: HOMEPAGE_TAB_ID }))
+    const { threadLogicKey, conversation } = useValues(maxLogic(HOMEPAGE_CHAT_PROPS))
+    const { askMax, setQuestion } = useActions(maxLogic(HOMEPAGE_CHAT_PROPS))
 
     const scrollRef = useRef<HTMLDivElement | null>(null)
 
@@ -53,7 +53,7 @@ export function HomepageThread(): JSX.Element {
     }
 
     return (
-        <BindLogic logic={maxLogic} props={{ panelId: HOMEPAGE_TAB_ID }}>
+        <BindLogic logic={maxLogic} props={HOMEPAGE_CHAT_PROPS}>
             <BindLogic logic={maxThreadLogic} props={threadProps}>
                 <ScrollableShadows direction="vertical" styledScrollbars className="grow min-h-0" scrollRef={scrollRef}>
                     <Suspense

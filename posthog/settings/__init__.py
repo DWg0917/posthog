@@ -85,6 +85,20 @@ INSTANCE_PREFERENCES = {
 }
 
 SITE_URL: str = os.getenv("SITE_URL", "http://localhost:8010").rstrip("/")
+
+if SELF_MANAGED_LOCAL_FEATURES and not EE_AVAILABLE:
+    AUTHENTICATION_BACKENDS = [
+        *AUTHENTICATION_BACKENDS,
+        "posthog.api.oidc.MultitenantOIDCAuth",
+        "posthog.api.sso.MultitenantSAMLAuth",
+    ]
+    if SOCIAL_AUTH_GOOGLE_OAUTH2_KEY and SOCIAL_AUTH_GOOGLE_OAUTH2_SECRET:
+        AUTHENTICATION_BACKENDS.append("posthog.api.sso.CustomGoogleOAuth2")
+    SOCIAL_AUTH_SAML_SP_ENTITY_ID = SITE_URL
+    SOCIAL_AUTH_SAML_SP_PUBLIC_CERT = ""
+    SOCIAL_AUTH_SAML_SP_PRIVATE_KEY = ""
+    SOCIAL_AUTH_SAML_SECURITY_CONFIG = {"wantAssertionsSigned": True, "rejectDeprecatedAlgorithm": True}
+
 # django-scim2 requires these service-provider settings.
 SCIM_SERVICE_PROVIDER = {
     "NETLOC": SITE_URL.replace("http://", "").replace("https://", ""),
@@ -121,10 +135,14 @@ DISABLE_MMDB: bool = get_from_env(
     "DISABLE_MMDB", TEST, type_cast=str_to_bool
 )  # plugin server setting disabling GeoIP feature
 PLUGINS_PREINSTALLED_URLS: list[str] = (
-    os.getenv(
-        "PLUGINS_PREINSTALLED_URLS",
-        "https://www.npmjs.com/package/@posthog/geoip-plugin",
-    ).split(",")
+    [
+        url.strip()
+        for url in os.getenv(
+            "PLUGINS_PREINSTALLED_URLS",
+            "" if SELF_MANAGED_LOCAL_FEATURES else "https://www.npmjs.com/package/@posthog/geoip-plugin",
+        ).split(",")
+        if url.strip()
+    ]
     if not DISABLE_MMDB
     else []
 )
@@ -158,7 +176,7 @@ EVENTS_DATA_RETENTION_ENFORCED: bool | None = get_from_env(
 
 EVENTS_DELETION_EXEMPT_TEAM_IDS: list[int] = [2] if CLOUD_DEPLOYMENT == "US" else []
 
-# Support creating multiple organizations in a single instance. Requires a premium license.
+# Allow additional organizations on instances that support them.
 MULTI_ORG_ENABLED: bool = get_from_env("MULTI_ORG_ENABLED", False, type_cast=str_to_bool)
 
 AUTO_LOGIN: bool = get_from_env("AUTO_LOGIN", False, type_cast=str_to_bool)

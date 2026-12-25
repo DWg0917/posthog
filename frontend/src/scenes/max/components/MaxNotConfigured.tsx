@@ -3,13 +3,24 @@ import { Link } from '@posthog/lemon-ui'
 
 import { Logomark } from 'lib/brand'
 import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
+import { getAppContext } from 'lib/utils/getAppContext'
 
 /**
  * Shown when PostHog AI (Max) is rendered on a self-hosted instance without the LLM provider keys it needs.
- * Everything runs on Anthropic. Only the legacy chat also needs OpenAI, for its conversation title, so
- * task surfaces pass `needsOpenAiKey={false}` and ask for ANTHROPIC_API_KEY alone.
+ * The private gateway handles chat. Tasks still use a separate provider.
  */
 export function MaxNotConfigured({ needsOpenAiKey = true }: { needsOpenAiKey?: boolean }): JSX.Element {
+    if (needsOpenAiKey && getAppContext()?.preflight?.self_managed_ai_provider !== undefined) {
+        return (
+            <div className="flex flex-col items-center justify-center text-center grow gap-2 px-4 py-8 max-w-prose mx-auto">
+                <h2 className="text-xl font-bold mb-0">Chat is off</h2>
+                <p className="text-sm text-secondary text-pretty mb-0">
+                    Ask your administrator to set the AI provider, model, and API key in the deployment settings.
+                </p>
+            </div>
+        )
+    }
+
     return (
         <div className="flex flex-col items-center justify-center text-center grow gap-4 px-4 py-8 max-w-prose mx-auto">
             <div className="flex p-2 select-none opacity-60">

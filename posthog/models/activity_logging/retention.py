@@ -23,6 +23,9 @@ ADVANCED_ACTIVITY_LOGS_LOOKBACK_FALLBACK_UNIT = "days"
 
 def _lookback_window(organization: "Organization") -> Optional[timedelta]:
     """How far back the organization may read activity logs, or None when unrestricted."""
+    if organization.local_features() is not None:
+        return None
+
     audit_log_feature = organization.get_available_feature(AvailableFeature.AUDIT_LOGS)
 
     if not audit_log_feature:

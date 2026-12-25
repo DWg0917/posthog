@@ -36,7 +36,7 @@ async fn create_storage(config: &Config) -> Arc<PostgresStorage> {
                 max_connections: config.max_pg_connections,
                 acquire_timeout: config.acquire_timeout(),
                 idle_timeout: config.idle_timeout(),
-                test_before_acquire: false,
+                test_before_acquire: config.pg_test_before_acquire,
                 statement_timeout_ms: config.statement_timeout(),
                 pool_name: Some("primary".to_string()),
             };
@@ -256,7 +256,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 max_connections: config.flags_max_pg_connections,
                 acquire_timeout: config.acquire_timeout(),
                 idle_timeout: config.idle_timeout(),
-                test_before_acquire: false,
+                test_before_acquire: config.pg_test_before_acquire,
                 statement_timeout_ms: config.flags_statement_timeout(),
                 pool_name: Some("flags_replica".to_string()),
             },

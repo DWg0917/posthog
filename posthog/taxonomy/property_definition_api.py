@@ -32,6 +32,7 @@ from posthog.api.tagged_item import (
 from posthog.api.utils import action
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
+from posthog.cloud_utils import uses_local_access
 from posthog.constants import GROUP_TYPES_LIMIT
 from posthog.dataclasses import frozen
 from posthog.event_usage import report_user_action
@@ -39,7 +40,7 @@ from posthog.filters import TermSearchFilterBackend, term_search_filter_sql
 from posthog.helpers.impersonation import is_impersonated
 from posthog.hogql_queries.utils.event_usage import PROPERTY_USAGE_APP_SOURCE, property_usage_instance_id
 from posthog.models import Team, User
-from posthog.models.activity_logging.activity_log import Detail, log_activity
+from posthog.models.activity_logging.activity_log import Detail, dict_changes_between, log_activity
 from posthog.models.tagged_item_registry import content_type_for
 from posthog.models.utils import UUIDT
 from posthog.permissions import request_subject
@@ -47,6 +48,7 @@ from posthog.settings import EE_AVAILABLE
 from posthog.taxonomy.definition_listing import DEFINITION_LIST_STATEMENT_TIMEOUT_MS, DefinitionListTimedOut
 from posthog.taxonomy.definition_metadata_view import METADATA_FIELDS, with_metadata
 from posthog.taxonomy.definition_search import search_plan
+from posthog.taxonomy.local_definition_metadata import EDITED_FIELDS, DefinitionListSerializer, LocalDefinitionMixin
 from posthog.taxonomy.property_examples import (
     EXAMPLE_VALUES_CONTEXT_KEY,
     PROPERTY_INCLUDE_PARAMETER,
@@ -113,6 +115,10 @@ class PropertyDefinitionsTimedOut(DefinitionListTimedOut):
 
 
 _LIST_REPLICA_OPT_IN = "EnterprisePropertyDefinition"
+
+
+def _includes_metadata() -> bool:
+    return EE_AVAILABLE or uses_local_access()
 
 
 def read_db_alias() -> str:
@@ -873,6 +879,16 @@ class PropertyDefinitionSerializer(
             return super().update(property_definition, validated_data)
 
 
+class LocalPropertyDefinitionSerializer(LocalDefinitionMixin, PropertyDefinitionSerializer):
+    kind = "property"
+    definition_fields = ("property_type",)
+
+    class Meta(PropertyDefinitionSerializer.Meta):
+        fields = (*PropertyDefinitionSerializer.Meta.fields, *EDITED_FIELDS)
+        read_only_fields = ("name", "is_numerical")
+        list_serializer_class = DefinitionListSerializer
+
+
 @extend_schema(extensions={"x-product": "core"})
 class PropertyDefinitionViewSet(
     TeamAndOrgViewSetMixin,
@@ -930,12 +946,10 @@ class PropertyDefinitionViewSet(
                 ]
             )
 
-            order_by_verified = False
-            if EE_AVAILABLE:
+            order_by_verified = _includes_metadata()
+            if order_by_verified:
                 property_definition_fields = ", ".join(definition_list_columns("property", METADATA_FIELDS["property"]))
                 queryset = queryset.using(read_db_alias())
-
-                order_by_verified = True
 
             span.set_attribute("ee_available", EE_AVAILABLE)
 
@@ -970,7 +984,7 @@ class PropertyDefinitionViewSet(
                     table=(
                         f"posthog_propertydefinition LEFT JOIN {_METADATA_TABLE}"
                         f" ON {_METADATA_TABLE}.property_definition_id = posthog_propertydefinition.id"
-                        if EE_AVAILABLE
+                        if order_by_verified
                         else "posthog_propertydefinition"
                     ),
                     property_definition_fields=property_definition_fields,
@@ -1000,14 +1014,14 @@ class PropertyDefinitionViewSet(
                     type=prop_type,
                 )
                 .with_hidden_filter(
-                    query.validated_data.get("exclude_hidden", False), use_enterprise_taxonomy=EE_AVAILABLE
+                    query.validated_data.get("exclude_hidden", False), use_enterprise_taxonomy=order_by_verified
                 )
                 .with_restricted_filter(
                     self._get_restricted_property_names(prop_type)
                     if query.validated_data.get("exclude_restricted", False)
                     else set()
                 )
-                .with_verified_filter(query.validated_data.get("verified"), use_enterprise_taxonomy=EE_AVAILABLE)
+                .with_verified_filter(query.validated_data.get("verified"), use_enterprise_taxonomy=order_by_verified)
                 .with_tags_filter(query.validated_data.get("tags"))
             )
 
@@ -1162,12 +1176,38 @@ class PropertyDefinitionViewSet(
         )
 
     def get_serializer_class(self) -> type[serializers.Serializer]:
+        if uses_local_access():
+            return LocalPropertyDefinitionSerializer
         serializer_class: type[serializers.Serializer] = self.serializer_class
         if EE_AVAILABLE:
             from ee.api.ee_property_definition import EnterprisePropertyDefinitionSerializer
 
             serializer_class = EnterprisePropertyDefinitionSerializer
         return serializer_class
+
+    def perform_update(self, serializer: serializers.BaseSerializer) -> None:
+        if not uses_local_access():
+            return super().perform_update(serializer)
+
+        fields = ("description", "hidden", "verified", "property_type", "is_numerical")
+        before = {key: getattr(serializer.instance, key) for key in fields}
+        instance = serializer.save()
+        after = {key: getattr(instance, key) for key in fields}
+        if before != after:
+            log_activity(
+                organization_id=cast(UUIDT, self.organization_id),
+                team_id=self.team_id,
+                user=cast(User, self.request.user),
+                was_impersonated=is_impersonated(self.request),
+                item_id=str(instance.pk),
+                scope="PropertyDefinition",
+                activity="changed",
+                detail=Detail(
+                    name=instance.name,
+                    type=PropertyDefinition.Type(instance.type).label,
+                    changes=dict_changes_between("PropertyDefinition", before, after, use_field_exclusions=True),
+                ),
+            )
 
     def _get_restricted_property_names(self, prop_type: str) -> set[str]:
         """Returns the set of property names that are restricted for the current user and property type."""
@@ -1199,13 +1239,15 @@ class PropertyDefinitionViewSet(
             id=id,
             effective_project_id=self.project_id,
         )
-        if not EE_AVAILABLE or self.action == "destroy":
+        if not _includes_metadata() or self.action == "destroy":
             return non_enterprise_property
 
         metadata = get_definition_metadata("property", [non_enterprise_property.id]).get(
             str(non_enterprise_property.id)
         )
-        return with_metadata("property", non_enterprise_property, metadata)
+        return with_metadata(
+            "property", non_enterprise_property, metadata, team=self.team if uses_local_access() else None
+        )
 
     @extend_schema(parameters=[PropertyDefinitionQuerySerializer, PROPERTY_INCLUDE_PARAMETER])
     def list(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
@@ -1411,8 +1453,7 @@ class PropertyDefinitionViewSet(
     def destroy(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         instance: PropertyDefinition = self.get_object()
         instance_id = str(instance.id)
-        # Without ee there are no ee rows and no metadata copies to wait for
-        with lock_definition_for_delete("property", instance.id) if EE_AVAILABLE else nullcontext():
+        with lock_definition_for_delete("property", instance.id) if _includes_metadata() else nullcontext():
             self.perform_destroy(instance)
         report_user_action(
             request.user,

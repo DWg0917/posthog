@@ -49,6 +49,7 @@ class StableChunks:
     eager_css_urls: tuple[str, ...] = ()
     # The specifiers a logged-out page can reach. None for a build that does not scope its import map.
     logged_out_specifiers: Optional[frozenset[str]] = None
+    import_map_script: Optional[str] = None
 
     def import_map_json(self, js_url: str, logged_out: bool = False) -> str:
         imports = self.imports
@@ -101,7 +102,16 @@ def read_stable_chunks_manifest(manifest_path: str) -> Optional[StableChunks]:
             )
         ):
             raise ValueError("stable chunks manifest fields have unexpected types")
+        script = manifest.get("importMapScript")
+        if not (
+            isinstance(script, str)
+            and re.fullmatch(r"importMap-S[0-9A-F]{10}\.js", script)
+            and os.path.isfile(os.path.join(os.path.dirname(manifest_path), script))
+        ):
+            script = None
+
         return StableChunks(
+            import_map_script=script,
             imports=imports,
             preload_js_urls=tuple(js),
             authenticated_preload_js_urls=tuple(authenticated_js),

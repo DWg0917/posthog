@@ -213,6 +213,13 @@ func StreamEventsHandler(log echo.Logger, subChan chan events.Subscription, unSu
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
+		// A single newline keeps the connection active without dispatching an empty message to fetch-event-source.
+		if _, err := fmt.Fprintln(w, ": connected"); err != nil {
+			return err
+		}
+		w.Flush()
+		heartbeat := time.NewTicker(15 * time.Second)
+		defer heartbeat.Stop()
 		timeout := time.After(30 * time.Minute)
 		accessContext, cancelAccessCheck := context.WithCancel(c.Request().Context())
 		defer cancelAccessCheck()
@@ -235,6 +242,11 @@ func StreamEventsHandler(log echo.Logger, subChan chan events.Subscription, unSu
 			case <-c.Request().Context().Done():
 				log.Debugf("SSE client disconnected, ip: %v", c.RealIP())
 				return nil
+			case <-heartbeat.C:
+				if _, err := fmt.Fprintln(w, ": heartbeat"); err != nil {
+					return err
+				}
+				w.Flush()
 			case payload := <-subscription.EventChan:
 				// Enforced here, on the subscriber's own goroutine, rather than in the fan-out:
 				// a queued event always goes out under the rules the latest re-check returned.

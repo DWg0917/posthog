@@ -28,6 +28,7 @@ from django.db import DEFAULT_DB_ALIAS, connections
 from django.db.migrations.executor import MigrationExecutor
 from django.http import HttpRequest, HttpResponse, JsonResponse
 
+import requests
 from confluent_kafka import Producer as ConfluentProducer
 from structlog import get_logger
 
@@ -111,6 +112,33 @@ def is_shutting_down() -> bool:
     return os.path.exists(settings.PRESTOP_MARKER_FILE)
 
 
+def _can_serve_frontend() -> bool:
+    for path in (
+        os.path.join(settings.BASE_DIR, "frontend", "dist", "index.html"),
+        os.path.join(settings.STATIC_ROOT, "staticfiles.json"),
+    ):
+        try:
+            with open(path, "rb") as asset:
+                if not asset.read(1):
+                    return False
+        except OSError:
+            return False
+    return True
+
+
+def _can_accept_events() -> bool:
+    url = {
+        "http://capture:3000": "http://capture:3000/_readiness",
+        "http://second-capture:3000": "http://second-capture:3000/_readiness",
+    }.get(settings.CAPTURE_INTERNAL_URL.rstrip("/"))
+    if not url:
+        return False
+    try:
+        return internal_requests.get(url, timeout=(0.35, 0.6), allow_redirects=False).status_code == 200
+    except requests.RequestException:
+        return False
+
+
 def readyz(request: HttpRequest):
     """
     Validate that everything this process need to operate correctly is in place.
@@ -140,6 +168,16 @@ def readyz(request: HttpRequest):
     exclude = set(request.GET.getlist("exclude", []))
     role = request.GET.get("role", None)
 
+    origin = (
+        role == "origin"
+        and settings.SELF_MANAGED_LOCAL_FEATURES
+        and not settings.CLOUD_DEPLOYMENT
+        and not settings.EE_AVAILABLE
+    )
+    if origin:
+        role = "web"
+        exclude.clear()
+
     if role and role not in get_args(ServiceRole):
         return JsonResponse({"error": "InvalidRole"}, status=400)
 
@@ -166,6 +204,11 @@ def readyz(request: HttpRequest):
         }
 
         available_checks = {name: check for name, check in available_checks.items() if name in dependencies}
+
+    if (not role or role == "web") and settings.SELF_MANAGED_LOCAL_FEATURES and not settings.EE_AVAILABLE:
+        available_checks["frontend"] = _can_serve_frontend
+    if origin:
+        available_checks["capture"] = _can_accept_events
 
     # Run each check and collect the status
     # TODO: handle time bounding checks

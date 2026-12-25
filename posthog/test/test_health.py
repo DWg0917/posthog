@@ -3,6 +3,7 @@ import json
 import random
 import logging
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Optional
 
 import pytest
@@ -16,7 +17,7 @@ from django.db import (
     connections,
 )
 from django.http import JsonResponse
-from django.test import Client
+from django.test import Client, override_settings
 
 import psycopg2
 import requests
@@ -31,6 +32,29 @@ from posthog.health import is_kafka_connected, logger
 def test_readyz_returns_200_if_everything_is_ok(client: Client):
     resp = get_readyz(client)
     assert resp.status_code == 200, resp.content
+
+
+@pytest.mark.django_db
+def test_self_managed_web_needs_readable_frontend_assets(client: Client, tmp_path: Path):
+    dist = tmp_path / "frontend" / "dist"
+    dist.mkdir(parents=True)
+    with override_settings(
+        SELF_MANAGED_LOCAL_FEATURES=True, EE_AVAILABLE=False, BASE_DIR=tmp_path, STATIC_ROOT=tmp_path
+    ):
+        for contents in (b"", b"<html></html>"):
+            (dist / "index.html").write_bytes(contents)
+            response = get_readyz(client, role="web")
+            assert response.status_code == 503
+            assert response.json()["frontend"] is False
+        (tmp_path / "staticfiles.json").write_text("{}")
+        response = get_readyz(client, role="web")
+        assert response.status_code == 200
+        assert response.json()["frontend"] is True
+        assert "frontend" not in get_readyz(client, role="decide").json()
+        with patch("posthog.health.open", side_effect=PermissionError):
+            assert get_readyz(client, role="web").status_code == 503
+        with override_settings(SELF_MANAGED_LOCAL_FEATURES=False):
+            assert "frontend" not in get_readyz(client, role="web").json()
 
 
 @pytest.mark.django_db

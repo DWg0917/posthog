@@ -10,6 +10,7 @@ from posthog.admin.console.organization_panels import BILLING
 from posthog.admin.console.panels import Gate
 from posthog.admin.console.registry import console
 from posthog.admin.console.tools import ConsoleTool, Notice, Page, ToolOperation
+from posthog.settings import EE_AVAILABLE
 
 
 class ReportDateForm(forms.Form):
@@ -33,7 +34,6 @@ def send_usage_report(request: HttpRequest, form: forms.Form | None) -> HttpResp
     return None
 
 
-@console.register_tool
 class UsageReportsTool(ConsoleTool):
     key = "usage-reports"
     title = "Usage reports"
@@ -73,3 +73,7 @@ console.register_moved_page(
     title="Sending usage reports",
     url="/admin/console/tools/usage-reports/",
 )
+
+
+if EE_AVAILABLE:
+    console.register_tool(UsageReportsTool)

@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import uuid
@@ -416,9 +417,7 @@ def _export_rendered_asset(
                 "exporting_replay",
                 session_recording_id=exported_asset.export_context.get("session_recording_id"),
                 timestamp=exported_asset.export_context.get("timestamp"),
-                url_to_render=url_to_render,
-                css_selector=wait_for_css_selector,
-                token_preview=access_token[:10],
+                asset_id=exported_asset.id,
             )
         elif exported_asset.export_context and exported_asset.export_context.get("heatmap_url"):
             heatmap_url = exported_asset.export_context["heatmap_url"]
@@ -442,10 +441,7 @@ def _export_rendered_asset(
 
             logger.info(
                 "exporting_heatmap",
-                heatmap_url=exported_asset.export_context.get("heatmap_url"),
-                url_to_render=url_to_render,
-                css_selector=wait_for_css_selector,
-                token_preview=access_token[:10],
+                asset_id=exported_asset.id,
             )
         elif exported_asset.export_context and exported_asset.export_context.get("source"):
             # Ad-hoc query export: no saved insight, the query lives in export_context. The
@@ -471,7 +467,7 @@ def _export_rendered_asset(
         screenshot_width = image_size.get("width") or screenshot_width
         screenshot_height = image_size.get("height") or screenshot_height
 
-        logger.info("exporting_asset", asset_id=exported_asset.id, render_url=url_to_render)
+        logger.info("exporting_asset", asset_id=exported_asset.id, export_format=exported_asset.export_format)
 
         render_start = time.perf_counter()
         read_site_style = bool((exported_asset.export_context or {}).get("read_site_style"))
@@ -542,6 +538,14 @@ def _redact_browserless_token(message: str) -> str:
     return message.replace(token, "***").replace(quote_plus(token), "***")
 
 
+def _render_error(error: PlaywrightError) -> PlaywrightError:
+    message = _redact_browserless_token(str(error))
+    message = re.sub(r"""/exporter\?[^\s"'<>]*""", "/exporter", message)
+    if message == str(error):
+        return error
+    return PlaywrightTimeoutError(message) if isinstance(error, PlaywrightTimeoutError) else PlaywrightError(message)
+
+
 def _viewport_dimension(value: object, default: int, maximum: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int | float | str):
         return default
@@ -574,14 +578,14 @@ def _cap_height(raw_height: int, effective_max: int, url: str, *, final: bool = 
             "screenshot_final_height_capped",
             original_final_height=raw_height,
             capped_height=effective_max,
-            url=url,
+            url=urlparse(url).path,
         )
     else:
         logger.warning(
             "screenshot_height_capped",
             original_height=raw_height,
             capped_height=effective_max,
-            url=url,
+            url=urlparse(url).path,
         )
     return effective_max
 
@@ -595,7 +599,7 @@ def _resolve_width(raw_width: object, screenshot_width: int, url: str) -> int:
             "screenshot_width_capped",
             original_width=calculated_width,
             capped_width=MAX_WIDTH_PIXELS,
-            url=url,
+            url=urlparse(url).path,
         )
     return min(MAX_WIDTH_PIXELS, int(calculated_width))
 
@@ -830,7 +834,7 @@ class BrowserlessRenderSession:
             blocked_redirects = _guard_render_requests(context)
             page = context.new_page()
             failed_stylesheets = _watch_failed_stylesheets(page) if read_site_style else []
-            posthoganalytics.tag("url_to_render", url_to_render)
+            posthoganalytics.tag("url_to_render", urlparse(url_to_render).path)
 
             try:
                 page.goto(url_to_render, wait_until="domcontentloaded", timeout=page_load_timeout * 1000)
@@ -844,9 +848,10 @@ class BrowserlessRenderSession:
                 with posthoganalytics.new_context():
                     posthoganalytics.tag("stage", "image_exporter.page_load_timeout")
                     _save_debug_screenshot(lambda p: page.screenshot(path=p), image_path)
-                    capture_exception(e)
+                    safe_error = _render_error(e)
+                    capture_exception(safe_error)
 
-                raise PlaywrightTimeoutError("Timeout while waiting for the page to load") from e
+                raise PlaywrightTimeoutError("Timeout while waiting for the page to load") from safe_error
             stages.done("page_load")
 
             try:
@@ -855,7 +860,7 @@ class BrowserlessRenderSession:
                 with posthoganalytics.new_context():
                     posthoganalytics.tag("stage", "image_exporter.wait_for_spinner_timeout")
                     _save_debug_screenshot(lambda p: page.screenshot(path=p), image_path)
-                    capture_exception(e)
+                    capture_exception(_render_error(e))
             stages.done("content")
 
             if export_pdf:
@@ -901,20 +906,25 @@ class BrowserlessRenderSession:
             return site_style
         except BrowserlessUnavailable:
             raise
-        except PlaywrightTimeoutError:
-            raise
+        except PlaywrightTimeoutError as e:
+            safe_error = _render_error(e)
+            if safe_error is e:
+                raise
+            raise safe_error from None
         except PlaywrightError as e:
+            safe_error = _render_error(e)
             if not browser.is_connected() or _is_browserless_connection_error(e):
                 self._drop_after_connection_error()
-                raise BrowserlessUnavailable(_redact_browserless_token(str(e))) from None
+                raise BrowserlessUnavailable(str(safe_error)) from None
 
             with posthoganalytics.new_context():
-                posthoganalytics.tag("url_to_render", url_to_render)
+                posthoganalytics.tag("url_to_render", urlparse(url_to_render).path)
                 if page:
                     _save_debug_screenshot(lambda p: page.screenshot(path=p), image_path)
-            capture_exception(e)
-
-            raise
+            capture_exception(safe_error)
+            if safe_error is e:
+                raise
+            raise safe_error from None
         finally:
             if context is not None:
                 try:
@@ -987,7 +997,7 @@ def _read_site_style(page: Page, failed_stylesheets: list[str]) -> Optional[dict
     except PlaywrightError as e:
         if page.is_closed() or _is_browserless_connection_error(e):
             raise
-        capture_exception(e)
+        capture_exception(_render_error(e))
         return None
 
 

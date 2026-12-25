@@ -4,6 +4,7 @@ use axum::{response::IntoResponse, routing::get, Router};
 use common_kafka::kafka_consumer::SingleTopicConsumer;
 use lifecycle::{ComponentOptions, Manager};
 use property_defs_rs::{
+    acknowledged::consume_and_commit,
     app_context::AppContext,
     config::Config,
     measuring_channel::measuring_channel,
@@ -71,10 +72,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_global_shutdown_timeout(Duration::from_secs(60))
         .build();
 
-    let producer_handle = manager.register(
-        "producer",
-        ComponentOptions::new().with_graceful_shutdown(Duration::from_secs(30)),
-    );
+    let producer_handle = config.consumer.kafka_consumer_auto_commit.then(|| {
+        manager.register(
+            "producer",
+            ComponentOptions::new().with_graceful_shutdown(Duration::from_secs(30)),
+        )
+    });
 
     let consumer_handle = manager.register(
         "consumer",
@@ -127,8 +130,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     let app = setup_metrics_routes_with_overrides(app, &bucket_overrides());
 
-    let (tx, rx) = measuring_channel(config.update_batch_size * config.channel_slots_per_worker);
-
     let cache = Cache::new(
         config.eventdefs_cache_capacity,
         config.eventprops_cache_capacity,
@@ -140,41 +141,53 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Start the lifecycle monitor before spawning components
     let guard = manager.monitor_background();
 
-    // Spawn N producer loops (Kafka consumers -> channel)
-    for _ in 0..config.worker_loop_count {
-        let h = producer_handle.clone();
-        tokio::spawn(update_producer_loop(
+    if let Some(producer_handle) = producer_handle {
+        let (tx, rx) =
+            measuring_channel(config.update_batch_size * config.channel_slots_per_worker);
+        // Spawn N producer loops (Kafka consumers -> channel)
+        for _ in 0..config.worker_loop_count {
+            let h = producer_handle.clone();
+            tokio::spawn(update_producer_loop(
+                config.clone(),
+                consumer.clone(),
+                cache.clone(),
+                tx.clone(),
+                h,
+            ));
+        }
+        drop(producer_handle);
+
+        // Publish the tx capacity metrics every 10 seconds. Both are needed to read occupancy:
+        // `capacity()` is remaining slots, `max_capacity()` is the channel size.
+        tokio::spawn({
+            let tx = tx.clone();
+            async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    metrics::gauge!(CHANNEL_CAPACITY).set(tx.capacity() as f64);
+                    metrics::gauge!(CHANNEL_CAPACITY_TOTAL).set(tx.max_capacity() as f64);
+                }
+            }
+        });
+        drop(tx);
+
+        // Spawn the consumer loop (channel -> DB)
+        tokio::spawn(update_consumer_loop(
             config.clone(),
-            consumer.clone(),
-            cache.clone(),
-            tx.clone(),
-            h,
+            cache,
+            context.clone(),
+            rx,
+            consumer_handle,
+        ));
+    } else {
+        tokio::spawn(consume_and_commit(
+            config.clone(),
+            consumer,
+            cache,
+            context,
+            consumer_handle,
         ));
     }
-    drop(producer_handle);
-
-    // Publish the tx capacity metrics every 10 seconds. Both are needed to read occupancy:
-    // `capacity()` is remaining slots, `max_capacity()` is the channel size.
-    tokio::spawn({
-        let tx = tx.clone();
-        async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(10)).await;
-                metrics::gauge!(CHANNEL_CAPACITY).set(tx.capacity() as f64);
-                metrics::gauge!(CHANNEL_CAPACITY_TOTAL).set(tx.max_capacity() as f64);
-            }
-        }
-    });
-    drop(tx);
-
-    // Spawn the consumer loop (channel -> DB)
-    tokio::spawn(update_consumer_loop(
-        config.clone(),
-        cache,
-        context.clone(),
-        rx,
-        consumer_handle,
-    ));
 
     let bind = format!("{}:{}", config.host, config.port);
     info!(address = %bind, "HTTP server starting");

@@ -33,6 +33,18 @@ def is_cloud() -> bool:
     return _run_mode().is_cloud
 
 
+def uses_local_access() -> bool:
+    return settings.SELF_MANAGED_LOCAL_FEATURES and not settings.EE_AVAILABLE and not is_cloud()
+
+
+def uses_local_xaa() -> bool:
+    return (
+        uses_local_access()
+        and bool(settings.OIDC_RSA_PRIVATE_KEY.strip())
+        and (settings.SITE_URL or "").startswith("https://")
+    )
+
+
 def is_dev_mode() -> bool:
     return bool(settings.DEBUG)
 
@@ -52,6 +64,9 @@ def get_cached_instance_license() -> Optional["License"]:
     """
     global instance_license_cached
     global is_instance_licensed_cached
+
+    if not settings.EE_AVAILABLE:
+        return None
 
     try:
         from ee.models.license import License

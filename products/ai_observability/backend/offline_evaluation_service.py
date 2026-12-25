@@ -17,6 +17,7 @@ from django.utils import timezone
 from posthog.dataclasses import frozen
 from posthog.exceptions import QuotaLimitExceeded
 from posthog.models.team import Team
+from posthog.settings import EE_AVAILABLE
 
 from products.ai_observability.backend.composite_formula import CompositeFormula, CompositeFormulaError, FormulaValue
 from products.ai_observability.backend.composite_scorers import CompositeScorers
@@ -47,7 +48,8 @@ from products.ai_observability.backend.offline_evaluation_types import (
 )
 from products.ai_observability.backend.score_validation import validate_score_value
 
-from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, is_team_limited
+if EE_AVAILABLE:
+    from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, is_team_limited
 
 if TYPE_CHECKING:
     from django.db.models import QuerySet
@@ -631,7 +633,7 @@ class OfflineEvaluationIngestionService(_OfflineEvaluationService):
         new_item_submissions = [item for item in submission.items if item.id not in items]
         if (new_item_submissions or new_results) and experiment.status != OfflineExperiment.Status.UPLOADING:
             raise OfflineEvaluationConflict("experiment_closed", "This experiment is closed to new items and results.")
-        if any(not result.calculate for _, result in new_results):
+        if EE_AVAILABLE and any(not result.calculate for _, result in new_results):
             api_token = Team.objects.values_list("api_token", flat=True).get(id=self.team_id)
             if is_team_limited(api_token, QuotaResource.LLM_EVENTS, QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY):
                 raise QuotaLimitExceeded(

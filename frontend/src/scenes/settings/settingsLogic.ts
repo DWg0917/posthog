@@ -483,6 +483,7 @@ export const settingsLogic = kea<settingsLogicType>([
                         featureFlags,
                         isCloudOrDev,
                         realm: preflight?.realm,
+                        selfManagedBilling: preflight?.self_managed_billing,
                         currentTeam,
                         currentOrganization,
                         hasOrganizationIntegrations: !!organizationIntegrations?.length,

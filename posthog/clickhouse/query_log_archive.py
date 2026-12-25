@@ -221,6 +221,10 @@ _V3_INDEXES = (
 )
 
 
+def _self_managed_archive() -> bool:
+    return settings.SELF_MANAGED_CLICKHOUSE_CLUSTER and not settings.EE_AVAILABLE and not settings.CLOUD_DEPLOYMENT
+
+
 def SHARDED_QUERY_LOG_ARCHIVE_V3_ENGINE():
     # The zoo path keeps the "_by_chain" suffix it has in production.
     return AggregatingMergeTree(
@@ -232,7 +236,7 @@ def SHARDED_QUERY_LOG_ARCHIVE_V3_TABLE_SQL():
     columns = [" ".join(filter(None, (name, type_, storage))) for name, type_, storage in _V3_PHYSICAL_COLUMNS]
     columns += [f"{name} {type_} ALIAS {expr}" for name, type_, expr in _V3_ALIAS_COLUMNS]
     columns += list(_V3_INDEXES)
-    return """CREATE TABLE IF NOT EXISTS {table_name} (
+    sql = """CREATE TABLE IF NOT EXISTS {table_name} (
     {columns}
 ) ENGINE = {engine}
 PARTITION BY toYYYYMM(initial_query_start_time)
@@ -241,6 +245,9 @@ ORDER BY (toStartOfHour(initial_query_start_time), team_id, initial_query_start_
         columns=",\n    ".join(columns),
         engine=SHARDED_QUERY_LOG_ARCHIVE_V3_ENGINE(),
     )
+    if _self_managed_archive():
+        sql += "\nTTL toDateTime(initial_query_start_time) + INTERVAL 21 DAY"
+    return sql
 
 
 def _v3_plain_table_sql(table_name: str, engine: object, include_aliases: bool) -> str:
@@ -282,9 +289,14 @@ def QUERY_LOG_ARCHIVE_V3_BUFFER_TABLE_SQL(num_layers: int = 16):
 
 def WRITABLE_QUERY_LOG_ARCHIVE_V3_TABLE_SQL(cluster=None):
     """Distributed write table on every cluster, pointing at the OPS v3 Buffer."""
+    sharded = _self_managed_archive()
     return _v3_plain_table_sql(
         WRITABLE_QUERY_LOG_ARCHIVE_V3_TABLE,
-        Distributed(data_table=QUERY_LOG_ARCHIVE_V3_BUFFER_TABLE, cluster=cluster or settings.CLICKHOUSE_OPS_CLUSTER),
+        Distributed(
+            data_table=QUERY_LOG_ARCHIVE_V3_BUFFER_TABLE,
+            cluster=cluster or (settings.CLICKHOUSE_WRITABLE_CLUSTER if sharded else settings.CLICKHOUSE_OPS_CLUSTER),
+            sharding_key="sipHash64(initial_query_id)" if sharded else None,
+        ),
         include_aliases=False,
     )
 

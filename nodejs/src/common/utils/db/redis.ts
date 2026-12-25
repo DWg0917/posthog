@@ -10,6 +10,7 @@ import { captureException } from '../posthog'
 /** Redis errors a fatal client tolerates. The next error stops the process. */
 const REDIS_ERROR_COUNTER_LIMIT = 10
 const NON_FATAL_CONNECT_TIMEOUT_MS = 10_000
+const SELF_MANAGED_ELECTION_MS = 15_000
 
 export interface RedisConnectionConfig {
     url: string
@@ -119,7 +120,9 @@ export async function createRedisClient(
         ...options,
         maxRetriesPerRequest: -1,
     })
+    const tolerateElection = exitOnRepeatedErrors && process.env.SELF_MANAGED_REDIS_FAILOVER === 'true'
     let errorCounter = 0
+    let firstErrorAt: number | undefined
     const redisHost = getRedisHost(url, options)
     const connectionId = connectionName ? `[${connectionName}] ` : ''
     const creationStack = new Error().stack
@@ -130,7 +133,9 @@ export async function createRedisClient(
             if (exitOnRepeatedErrors || errorCounter === 1) {
                 captureException(error)
             }
-            if (exitOnRepeatedErrors && errorCounter > REDIS_ERROR_COUNTER_LIMIT) {
+            firstErrorAt ??= performance.now()
+            const electionPending = tolerateElection && performance.now() - firstErrorAt < SELF_MANAGED_ELECTION_MS
+            if (exitOnRepeatedErrors && errorCounter > REDIS_ERROR_COUNTER_LIMIT && !electionPending) {
                 logger.error(
                     '😡',
                     `${connectionId}Redis error encountered! host: ${redisHost} Enough of this, I quit!`,
@@ -146,6 +151,11 @@ export async function createRedisClient(
             }
         })
         .on('ready', () => {
+            // A successful handshake ends one election. An unrelated promotion starts a fresh error window.
+            if (tolerateElection) {
+                errorCounter = 0
+                firstErrorAt = undefined
+            }
             if (process.env.NODE_ENV !== 'test') {
                 logger.info('✅', `${connectionId}Connected to Redis!`, redisHost)
             }

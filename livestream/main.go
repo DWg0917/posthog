@@ -62,6 +62,9 @@ func main() {
 	statsRedis, err := events.NewStatsInRedis(config.Redis)
 
 	if err != nil || statsRedis == nil {
+		if config.Redis.Required {
+			log.Fatalf("Cannot connect to the required Redis store: %v", err)
+		}
 		log.Printf("WARNING: Redis connection failed, continuing without Redis: %v", err)
 	} else {
 		defer statsRedis.Close()
@@ -90,6 +93,9 @@ func main() {
 		if usePubSub {
 			cleanup, err := setupRedisPubSub(ctx, config.Redis, consumer, subChan, unSubChan)
 			if err != nil {
+				if config.Redis.Required {
+					log.Fatalf("Cannot start the required Redis event transport: %v", err)
+				}
 				log.Printf("ERROR: Failed to set up Redis pub/sub, falling back to in-memory filter: %v", err)
 				usePubSub = false
 			} else {

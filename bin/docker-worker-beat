@@ -5,4 +5,8 @@ rm celerybeat.pid || echo "celerybeat.pid not found, proceeding"
 # exec makes Celery beat the process that receives SIGTERM. docker-worker-celery
 # sends SIGTERM to this script when the worker stops. Without exec, only this
 # shell exits, and beat keeps the RedBeat lock until the container exits.
-exec celery -A posthog beat -S redbeat.RedBeatScheduler
+scheduler=redbeat.RedBeatScheduler
+if [[ "${SELF_MANAGED_LOCAL_FEATURES:-}" == "true" && -z "${CLOUD_DEPLOYMENT:-}" ]]; then
+    scheduler=posthog.redis_scheduler.SelfManagedScheduler
+fi
+exec celery -A posthog beat -S "$scheduler"

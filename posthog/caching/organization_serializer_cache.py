@@ -19,11 +19,10 @@ from posthog.caching.cache_version import bump_cache_version, read_cache_version
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.project import Project
 from posthog.models.team import Team
+from posthog.settings import EE_AVAILABLE
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.access_control.backend.models.role import RoleMembership
-
-from ee.models.explicit_team_membership import ExplicitTeamMembership
 
 ORG_SERIALIZER_CACHE_TTL_SECONDS = 60 * 60
 ORG_SERIALIZER_VERSION_TTL_SECONDS = 7 * 24 * 60 * 60
@@ -78,9 +77,14 @@ _INVALIDATION_SOURCES: list[tuple[type[Model], Callable[[Any], str | None]]] = [
     (Project, _instance_org_id),
     (OrganizationMembership, _instance_org_id),
     (AccessControl, _access_control_to_org_id),
-    (ExplicitTeamMembership, _team_id_to_org_id),
     (RoleMembership, _role_id_to_org_id),
 ]
+
+
+if EE_AVAILABLE:
+    from ee.models.explicit_team_membership import ExplicitTeamMembership
+
+    _INVALIDATION_SOURCES.append((ExplicitTeamMembership, _team_id_to_org_id))
 
 
 def _connect_invalidation(model: type[Model], get_org_id: Callable[[Any], str | None]) -> None:

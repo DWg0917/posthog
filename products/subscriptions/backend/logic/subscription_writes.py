@@ -15,7 +15,7 @@ from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from posthog.schema import SubscriptionAIContextLimit
 
-from posthog.cloud_utils import is_cloud
+from posthog.cloud_utils import is_cloud, uses_local_access
 from posthog.constants import SUBSCRIPTION_AI_PROMPT_FEATURE_FLAG_KEY
 from posthog.event_usage import AnalyticsProps, groups
 from posthog.exceptions_capture import capture_exception
@@ -26,6 +26,7 @@ from posthog.models.integration import SlackIntegration
 from posthog.models.organization import Organization
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.platform_admin.runtime import can_use_ai, subscription_access
 from posthog.query_creator_access import (
     CreatorLeftOrganizationError,
     assert_creator_can_run,
@@ -59,6 +60,11 @@ from products.subscriptions.backend.facade.contracts import (
     SubscriptionWrite,
 )
 from products.subscriptions.backend.logic.auto_disable import validate_re_enable
+from products.subscriptions.backend.logic.report_prompts import (
+    PROMPT_MAX_LENGTH as AI_PROMPT_MAX_LENGTH,
+    local_reports_configured,
+    sanitize_prompt,
+)
 from products.subscriptions.backend.logic.subscription_query_access import (
     denied_resources_in_subscription,
     should_check_table_access,
@@ -70,12 +76,9 @@ from products.subscriptions.backend.logic.teams_subscriptions import (
 )
 from products.subscriptions.backend.models.subscription import Subscription, attribute_subscription_saves
 from products.subscriptions.backend.models.subscription_context import SubscriptionContext, context_ref
-from products.subscriptions.backend.temporal.ai_subscription.spec_generator import (
-    PROMPT_MAX_LENGTH as AI_PROMPT_MAX_LENGTH,
-    sanitize_prompt,
-)
 
-from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, is_team_limited
+if settings.EE_AVAILABLE:
+    from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, is_team_limited
 
 from .subscription_reads import context_rows, subscription_record
 from .summary_quota import invalidate_summary_quota_cache, validate_summary_enabled_org_limit
@@ -106,6 +109,14 @@ def _capture_post_write_failure(exc: Exception) -> None:
 
 
 def _ai_create_gate_reason(organization: Organization, distinct_id: str) -> Optional[str]:
+    if uses_local_access():
+        if not local_reports_configured():
+            return "Configure an AI provider before creating AI reports."
+        if not organization.is_ai_data_processing_approved:
+            return "Your organization must approve AI data processing before creating AI subscriptions."
+        if not can_use_ai(organization):
+            return "AI is disabled for this organization."
+        return None
     if not settings.DEBUG and not is_cloud():
         return "AI subscriptions are only available in PostHog Cloud."
     if not organization.is_ai_data_processing_approved:
@@ -228,6 +239,11 @@ class _SubscriptionWrite:
                 {"prompt": [f"Prompt cannot exceed {AI_PROMPT_MAX_LENGTH} characters."]}
             )
         if "prompt" in attrs:
+            if uses_local_access():
+                try:
+                    prompt = sanitize_prompt(prompt)
+                except PromptRejectedError as exc:
+                    raise SubscriptionRequestInvalidError({"prompt": [str(exc)]}) from None
             attrs["prompt"] = prompt
         target_type = attrs.get("target_type") or (existing.target_type if existing else None)
         if target_type and target_type not in (
@@ -238,8 +254,7 @@ class _SubscriptionWrite:
             raise SubscriptionRequestInvalidError(
                 {"target_type": ["AI subscriptions only support email, slack, or teams delivery."]}
             )
-        # Gates fire on create only; existing AI subs stay editable.
-        if existing is None:
+        if existing is None or (uses_local_access() and not existing.enabled and attrs.get("enabled") is True):
             gate_reason = _ai_create_gate_reason(self.organization, self._caller_distinct_id())
             if gate_reason is not None:
                 raise SubscriptionRequestInvalidError(gate_reason)
@@ -291,6 +306,14 @@ class _SubscriptionWrite:
         # one and must respect the limit, otherwise a free-tier team could soft-delete +
         # create + restore its way past the cap.
         is_create = self.is_create_request
+        if uses_local_access() and not subscription_access(self.organization):
+            stopping = not is_create and attrs in (
+                {"enabled": False},
+                {"deleted": True},
+                {"deleted": True, "enabled": False},
+            )
+            if not stopping:
+                raise SubscriptionPermissionDeniedError("Your plan does not include report subscriptions.")
         is_restoring = self.instance is not None and self.instance.deleted and attrs.get("deleted") is False
         if is_create or is_restoring:
             msg = Subscription.check_subscription_limit(self.team_id, self.organization)
@@ -602,6 +625,10 @@ class _SubscriptionWrite:
         return post_active and not pre_active
 
     def _validate_summary_credit_budget(self) -> None:
+        if not settings.EE_AVAILABLE:
+            if uses_local_access() and settings.AI_GATEWAY_URL and settings.AI_GATEWAY_API_KEY:
+                return
+            raise SubscriptionQuotaExceededError("Configure an AI gateway before enabling summaries.")
         # Refuse to turn a summary on while the org is over its AI credit budget,
         # mirroring the chat assistant's gate (ee/api/conversation.py).
         if is_team_limited(self.team.api_token, QuotaResource.AI_CREDITS, QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY):

@@ -95,8 +95,9 @@ RUN NODE_OPTIONS="--max-old-space-size=16384" bin/turbo --filter=@posthog/nodejs
 # (nodejs/src/schema-check). Bind mounts give the generator the migration files without adding the
 # Python and Rust trees to any layer, and BuildKit reruns this step when any mounted file changes.
 ARG COMMIT_HASH
+ARG EE_SOURCE=ee
 RUN --mount=type=bind,source=posthog,target=/schema-src/posthog \
-    --mount=type=bind,source=ee,target=/schema-src/ee \
+    --mount=type=bind,source=${EE_SOURCE},target=/schema-src/${EE_SOURCE} \
     --mount=type=bind,source=products,target=/schema-src/products \
     --mount=type=bind,source=nodejs/src,target=/schema-src/nodejs/src \
     --mount=type=bind,source=rust/persons_migrations,target=/schema-src/rust/persons_migrations \
@@ -126,7 +127,7 @@ RUN brotli --decompress --output=/tmp/GeoLite2-City.mmdb /tmp/GeoLite2-City.mmdb
 # Runtime stage: Minimal image with only nodejs runtime dependencies
 #
 # Trixie, not bookworm: the uWebSockets.js binary for Node 26 needs glibc 2.38, and bookworm ships 2.36.
-FROM node:26.13.1-trixie-slim
+FROM node:26.13.1-trixie-slim AS node-runtime
 WORKDIR /code
 SHELL ["/bin/bash", "-e", "-o", "pipefail", "-c"]
 
@@ -163,8 +164,6 @@ RUN groupadd -g 10001 posthog && \
     useradd -u 10001 -g posthog -m -d /home/posthog posthog && \
     chown -R posthog:posthog /code
 USER posthog
-
-COPY --from=fetch-geoip-db --chown=posthog:posthog /tmp/GeoLite2-City.mmdb /code/share/GeoLite2-City.mmdb
 
 # Add the commit hash
 ARG COMMIT_HASH
@@ -208,3 +207,20 @@ EXPOSE 8001
 
 # Default command: run the nodejs services
 CMD ["node", "nodejs/dist/index.js"]
+
+FROM node-runtime AS replay-renderer
+USER root
+RUN apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        chromium-headless-shell ffmpeg fonts-liberation fonts-noto-cjk && \
+    ln -s /usr/lib/chromium/chromium-headless-shell /usr/local/bin/chrome-headless-shell && \
+    chrome-headless-shell --version && ffmpeg -version && \
+    test -s /code/common/replay-headless/dist/player.html && \
+    test -s /code/nodejs/dist/session-replay/recording-rasterizer/index.js && \
+    rm -rf /var/lib/apt/lists/*
+ENV PUPPETEER_EXECUTABLE_PATH=/usr/local/bin/chrome-headless-shell
+USER posthog
+CMD ["node", "nodejs/dist/session-replay/recording-rasterizer/index.js"]
+
+FROM node-runtime AS default
+COPY --from=fetch-geoip-db --chown=posthog:posthog /tmp/GeoLite2-City.mmdb /code/share/GeoLite2-City.mmdb

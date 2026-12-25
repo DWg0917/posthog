@@ -1,0 +1,51 @@
+FROM rust:1.91-bookworm AS source
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    cmake libclang-dev libprotobuf-dev libssl-dev pkg-config protobuf-compiler && rm -rf /var/lib/apt/lists/*
+WORKDIR /src/rust
+COPY proto /src/proto
+COPY rust ./
+ENV CARGO_BUILD_JOBS=4 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_INCREMENTAL=0
+
+FROM source AS pool-test
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/src/rust/target,sharing=locked \
+    cargo test --release --locked -p personhog-replica --lib config::tests::pg_test_before_acquire_is_opt_in
+
+FROM source AS cohort-test
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/src/rust/target,sharing=locked \
+    cargo test --release --locked -p cohort-stream-processor --features self-managed --bin cohort-stream-processor self_managed::tests && \
+    cargo test --release --locked -p cohort-stream-processor --features self-managed --lib -- \
+        partitions::fence::tests store::durability::recovery::tests
+
+FROM source AS property-defs-test
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/src/rust/target,sharing=locked \
+    cargo test --release --locked -p property-defs-rs --lib only_a_nonfatal_broker_disconnect && \
+    cargo test --release --locked -p property-defs-rs --test producer_loop
+
+FROM source AS builder
+ARG BIN
+ARG BUILD_FEATURES=""
+ARG SQLX_DATABASES=""
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/src/rust/target,sharing=locked \
+    cargo build --release --locked --bin "$BIN" ${BUILD_FEATURES:+--features "$BUILD_FEATURES"} && \
+    install -s -m 0755 "target/release/$BIN" /service && \
+    sh bin/write-deploy-requirements "$SQLX_DATABASES" /schema-requirements.json /src/rust
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl libssl3 && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+ARG BIN
+ENV BIN=$BIN
+RUN if [ "$BIN" = "cohort-stream-processor" ]; then install -d -m 0700 -o nobody /var/lib/posthog-cohorts; fi
+COPY --from=builder /schema-requirements.json /app/schema-requirements.json
+COPY --from=builder /service /usr/local/bin/$BIN
+USER nobody
+ENTRYPOINT ["/bin/sh", "-c", "exec /usr/local/bin/\"$BIN\" \"$@\"", "--"]

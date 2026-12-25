@@ -342,7 +342,7 @@ export function NewAccountMenu({
                                     </Menu.Portal>
                                 </Menu.SubmenuRoot>
 
-                                {isCloudOrDev && billingEntryUrl ? (
+                                {(isCloudOrDev || preflight?.self_managed_billing) && billingEntryUrl ? (
                                     <Menu.Item
                                         render={(props) => (
                                             <Link

@@ -20,6 +20,7 @@ from products.tasks.backend.logic.services.process_killed import (
 )
 from products.tasks.backend.logic.stream.budget_steer import BudgetSteerCapture
 from products.tasks.backend.logic.stream.event_ingest import _parse_budget_steer_properties
+from products.tasks.backend.logic.stream.turn_events import PI_RUNTIME_ERROR_MESSAGE
 from products.tasks.backend.metrics import observe_ended_run_credential_used, observe_sandbox_process_killed
 from products.tasks.backend.models import TaskRun
 from products.tasks.backend.presentation.serializers import (
@@ -28,8 +29,6 @@ from products.tasks.backend.presentation.serializers import (
     TaskRunErrorResponseSerializer,
 )
 from products.tasks.backend.turn_completed import dispatch_turn_completed
-
-from ee.hogai.sandbox import PI_RUNTIME_ERROR_MESSAGE
 
 if TYPE_CHECKING:
     from products.tasks.backend.logic.services.connection_token import SandboxEventIngestTokenPayload

@@ -9,8 +9,11 @@ from typing import TYPE_CHECKING, Any, cast
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
+from posthog.cloud_utils import uses_local_access
 from posthog.llm.gateway_client import GatewayNotConfiguredError, build_async_openai_client, resolve_ai_gateway_config
+from posthog.platform_admin.runtime import reserve_ai_call
 from posthog.security.llm_prompt_sanitization import sanitize_user_text, strip_llm_framing_markers
+from posthog.sync import database_sync_to_async
 from posthog.utils import get_instance_region
 
 from products.subscriptions.backend.temporal.results_summarizer import MAX_SUMMARY_LENGTH
@@ -138,14 +141,25 @@ async def condense_query_results(
     async with _get_async_openai_client(team=team, delivery_id=delivery_id, user_tag=user_tag) as client:
         for attempt in range(2):
             try:
-                result = await client.chat.completions.create(
-                    model="gpt-6-luna",
-                    reasoning_effort="low",
-                    max_completion_tokens=4_096,
-                    timeout=30,
-                    messages=cast(list[ChatCompletionMessageParam], messages),
-                    user=user_tag,
-                )
+                if uses_local_access():
+                    model = await database_sync_to_async(reserve_ai_call, thread_sensitive=False)(
+                        team.id if team else None, report=True
+                    )
+                    result = await client.chat.completions.create(
+                        model=model,
+                        max_tokens=4_096,
+                        timeout=30,
+                        messages=cast(list[ChatCompletionMessageParam], messages),
+                    )
+                else:
+                    result = await client.chat.completions.create(
+                        model="gpt-6-luna",
+                        reasoning_effort="low",
+                        max_completion_tokens=4_096,
+                        timeout=30,
+                        messages=cast(list[ChatCompletionMessageParam], messages),
+                        user=user_tag,
+                    )
             except (APIConnectionError, APIStatusError) as error:
                 if (
                     isinstance(error, APIStatusError)

@@ -11,11 +11,13 @@ import structlog
 
 from posthog.admin.console.registry import console
 from posthog.admin.console.tools import Cell, ConsoleTool, Notice, Page, Row, Table, ToolOperation
+from posthog.settings import EE_AVAILABLE
 from posthog.utils import pluralize
 
 from products.posthog_ai.backend.models.assistant import Conversation
 
-from ee.hogai.django_checkpoint.compaction import compact_conversation
+if EE_AVAILABLE:
+    from ee.hogai.django_checkpoint.compaction import compact_conversation
 
 logger = structlog.get_logger(__name__)
 
@@ -137,7 +139,6 @@ def compact(request: HttpRequest, form: forms.Form | None) -> HttpResponse | Non
     return None
 
 
-@console.register_tool
 class ConversationCheckpointsTool(ConsoleTool):
     key = TOOL_KEY
     title = "AI conversation checkpoints"
@@ -179,3 +180,7 @@ console.register_moved_page(
     title="Compacting a conversation",
     url="/admin/console/tools/ai-conversation-checkpoints/compact/?conversation={pk}",
 )
+
+
+if EE_AVAILABLE:
+    console.register_tool(ConversationCheckpointsTool)

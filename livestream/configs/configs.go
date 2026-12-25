@@ -28,6 +28,9 @@ type SessionRecordingConfig struct {
 
 type RedisConfig struct {
 	Address           string `mapstructure:"address"`
+	Username          string `mapstructure:"username"`
+	Password          string `mapstructure:"password"`
+	Required          bool   `mapstructure:"required"`
 	Port              string `mapstructure:"port"`
 	TLS               bool   `mapstructure:"tls"`
 	FlushIntervalMs   int    `mapstructure:"flush_interval_ms"`
@@ -154,6 +157,9 @@ func InitConfigs(filename, configPath string) {
 	_ = viper.BindEnv("session_recording.max_lru_entries") // LIVESTREAM_SESSION_RECORDING_MAX_LRU_ENTRIES
 
 	// Redis settings
+	_ = viper.BindEnv("redis.username")
+	_ = viper.BindEnv("redis.password")
+	_ = viper.BindEnv("redis.required")
 	_ = viper.BindEnv("redis.address")             // LIVESTREAM_REDIS_ADDRESS
 	_ = viper.BindEnv("redis.port")                // LIVESTREAM_REDIS_PORT
 	_ = viper.BindEnv("redis.tls")                 // LIVESTREAM_REDIS_TLS

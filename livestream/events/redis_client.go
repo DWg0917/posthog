@@ -20,6 +20,8 @@ func newRedisClient(cfg configs.RedisConfig) (rueidis.Client, error) {
 	opts := rueidis.ClientOption{
 		InitAddress:  []string{addr},
 		DisableCache: true,
+		Username:     cfg.Username,
+		Password:     cfg.Password,
 	}
 
 	if cfg.TLS {

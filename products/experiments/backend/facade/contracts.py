@@ -1740,6 +1740,23 @@ class ExperimentFlag:
 
 
 @frozen
+class HoldoutRevision:
+    id: int
+    created_by_id: int | None
+    updated_at: datetime
+    exclusion_percentage: float | None
+    linked_flags: tuple[tuple[int, int], ...]
+
+
+@frozen
+class HoldoutEdit:
+    fields_set: frozenset[str]
+    name: str = ""
+    description: str | None = None
+    exclusion_percentage: float | None = None
+
+
+@frozen
 class ExperimentHoldoutView:
     """The holdout of an experiment, as the experiment API shows it."""
 

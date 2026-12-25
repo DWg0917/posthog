@@ -25,6 +25,7 @@ from posthog.dataclasses import frozen
 from posthog.event_usage import groups
 from posthog.models.team import Team
 from posthog.models.team.extensions import get_or_create_team_extension
+from posthog.settings import EE_AVAILABLE
 
 from products.replay_vision.backend.core.prompt_text import sanitize_prompt_text
 from products.replay_vision.backend.core.scanners.stored_config import parse_scanner_config
@@ -47,7 +48,10 @@ from products.replay_vision.backend.models.team_replay_vision_config import Team
 from products.replay_vision.backend.observation_formatting import describe_output, explanation_text, read_output
 from products.replay_vision.backend.scanner_access import snapshot_experiment_scope_q
 
-from ee.hogai.utils.untrusted import neutralize_markup
+if EE_AVAILABLE:
+    from ee.hogai.utils.untrusted import neutralize_markup
+else:
+    from posthog.llm.local_context import neutralize_markup
 
 logger = structlog.get_logger(__name__)
 

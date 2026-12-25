@@ -769,7 +769,12 @@ export interface billingLogicMeta {
         minimumUsageSpendReadAccessLevel: (featureFlags: FeatureFlagsSet) => OrganizationMembershipLevel
         canViewUsageAndSpend: (currentOrganization: OrganizationType | null, featureFlags: FeatureFlagsSet) => boolean
         canOnlyViewUsageAndSpend: (canViewUsageAndSpend: boolean, canAccessBilling: boolean) => boolean
-        billingEntryUrl: (canAccessBilling: boolean, canOnlyViewUsageAndSpend: boolean) => string | null
+        billingEntryUrl: (
+            canAccessBilling: boolean,
+            canOnlyViewUsageAndSpend: boolean,
+            preflight: PreflightStatus | null,
+            currentOrganization: OrganizationType | null
+        ) => string | null
         upgradeLink: (preflight: PreflightStatus | null) => string
         isUnlicensedDebug: (preflight: PreflightStatus | null, billing: BillingType | null) => boolean
         supportPlans: (billing: BillingType | null) => BillingPlanType[]
@@ -1307,8 +1312,18 @@ export const billingLogic = kea<billingLogicType>([
                 canViewUsageAndSpend && !canAccessBilling,
         ],
         billingEntryUrl: [
-            (s) => [s.canAccessBilling, s.canOnlyViewUsageAndSpend],
-            (canAccessBilling: boolean, canOnlyViewUsageAndSpend: boolean): string | null => {
+            (s) => [s.canAccessBilling, s.canOnlyViewUsageAndSpend, s.preflight, s.currentOrganization],
+            (
+                canAccessBilling: boolean,
+                canOnlyViewUsageAndSpend: boolean,
+                preflight: PreflightStatus | null,
+                currentOrganization: OrganizationType | null
+            ): string | null => {
+                if (preflight?.self_managed_billing) {
+                    return canAccessBillingUtil(currentOrganization?.membership_level, false)
+                        ? urls.organizationBilling()
+                        : null
+                }
                 if (canAccessBilling) {
                     return urls.organizationBillingSection('overview')
                 }

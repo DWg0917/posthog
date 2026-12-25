@@ -65,6 +65,7 @@ from posthog.api.email_verification import (
 )
 from posthog.auth import ACCOUNT_BLOCKED_DETAIL
 from posthog.caching.login_device_cache import check_and_cache_login_device
+from posthog.cloud_utils import uses_local_access
 from posthog.constants import AUTH_BACKEND_DISPLAY_NAMES, POSTHOG_INTERNAL_EMAIL_SUFFIX
 from posthog.dataclasses import frozen
 from posthog.email import EmailRecipientUndeliverableError, is_email_available
@@ -249,8 +250,9 @@ def sso_login(request: HttpRequest, backend: str) -> HttpResponse:
 
     sso_providers = get_instance_available_sso_providers()
     # because SAML is configured at the domain-level, we have to assume it's enabled for someone in the instance
-    sso_providers["saml"] = settings.EE_AVAILABLE
-    sso_providers["oidc"] = settings.EE_AVAILABLE
+    domain_sso = settings.EE_AVAILABLE or uses_local_access()
+    sso_providers["saml"] = domain_sso
+    sso_providers["oidc"] = domain_sso
 
     is_reauth = is_sso_reauth_begin(request)
 

@@ -102,6 +102,29 @@ describe('aiFirstHomepageLogic', () => {
         expect(aiPromptLogic.values.pendingPrompts.scene?.prompt).toEqual(sandboxFlagOn ? 'what is my dau' : undefined)
     })
 
+    it('keeps the first saved reply on the homepage and starts a fresh thread after going back', async () => {
+        router.actions.push(urls.projectHomepage())
+        const chat = maxLogic({ panelId: HOMEPAGE_TAB_ID })
+        logic.actions.setQuery('Show event counts')
+        logic.actions.submitQuery('ai')
+        await expectLogic(logic).delay(1)
+        const id = chat.values.frontendConversationId
+        expect(router.values.searchParams).toMatchObject({ mode: 'ai', chat: id })
+
+        await expectLogic(chat, () => chat.actions.setConversationId(id)).toFinishAllListeners()
+        expect(router.values.location.pathname).toEqual('/project/997/home')
+        expect(router.values.searchParams).toMatchObject({ mode: 'ai', chat: id })
+        expect(logic.values.threadStarted).toBe(true)
+
+        router.actions.push(urls.projectHomepage())
+        await expectLogic(logic).delay(1).toMatchValues({ mode: 'idle', query: '', conversationId: null })
+        logic.actions.setQuery('Compare event counts')
+        logic.actions.submitQuery('ai')
+        await expectLogic(logic).delay(1)
+        expect(router.values.searchParams.chat).toEqual(chat.values.frontendConversationId)
+        expect(router.values.searchParams.chat).not.toEqual(id)
+    })
+
     it('keeps a second question in the input while the first one is still being handed off', async () => {
         featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.PHAI_SANDBOX_MODE], {
             [FEATURE_FLAGS.PHAI_SANDBOX_MODE]: true,

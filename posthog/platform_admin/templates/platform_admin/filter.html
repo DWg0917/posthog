@@ -1,0 +1,21 @@
+<form method="get" class="filter">
+    <input aria-label="搜索" type="search" name="q" value="{{ q }}" maxlength="100" placeholder="{% if section == 'plans' %}搜索套餐{% elif section == 'audit' %}搜索操作对象或原因{% else %}企业名称或编号{% endif %}">
+    {% if section == "audit" %}
+        {% if request.GET.org %}<input type="hidden" name="org" value="{{ request.GET.org }}">{% endif %}
+        <select name="status" aria-label="操作类型"><option value="">全部操作</option>{% for key,label in operations.items %}<option value="{{ key }}" {% if status == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+    {% elif section != "plans" %}
+        <select name="status" aria-label="筛选企业或订阅状态">
+            <option value="">全部状态</option>
+            <option value="default" {% if status == "default" %}selected{% endif %}>未分配</option>
+            <option value="active" {% if status == "active" %}selected{% endif %}>生效中</option>
+            <option value="scheduled" {% if status == "scheduled" %}selected{% endif %}>待生效</option>
+            <option value="expiring" {% if status == "expiring" %}selected{% endif %}>即将到期</option>
+            <option value="expired" {% if status == "expired" %}selected{% endif %}>已到期</option>
+            <option value="cancelled" {% if status == "cancelled" %}selected{% endif %}>已终止</option>
+            <option value="disabled" {% if status == "disabled" %}selected{% endif %}>企业停用</option>
+        </select>
+        {% if section == 'billing' or section == 'usage' %}<input type="month" name="month" value="{{ month }}" max="{{ today|date:'Y-m' }}" aria-label="统计月份（UTC）">{% endif %}
+    {% endif %}
+    <button>筛选</button>
+    {% if q or status or request.GET.org or request.GET.month %}<a href="{% url 'platform_admin:section' section %}">重置</a>{% endif %}
+</form>

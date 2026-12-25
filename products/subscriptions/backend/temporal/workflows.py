@@ -50,7 +50,6 @@ from products.subscriptions.backend.temporal.activities import (
     update_delivery_record,
     validate_subscription_for_delivery,
 )
-from products.subscriptions.backend.temporal.ai_subscription.activities import generate_ai_subscription_report
 from products.subscriptions.backend.temporal.retry_policy import (
     SUBSCRIPTION_DELIVER_ATTEMPT_TIMEOUT,
     SUBSCRIPTION_DELIVER_RETRY_POLICY,
@@ -69,6 +68,7 @@ from products.subscriptions.backend.temporal.types import (
     ExportAssetPreparationStatus,
     FetchDueSubscriptionsActivityInputs,
     GenerateAIReportInputs,
+    GenerateAIReportResult,
     NoExportableInsightsErrorDetails,
     RecipientResult,
     ScheduleAllSubscriptionsWorkflowInputs,
@@ -746,8 +746,9 @@ class ProcessAISubscriptionWorkflow(PostHogWorkflow):
             # never returned on the wire — it can exceed Temporal's ~2 MiB payload cap.
             failure_stage = SubscriptionFailureStage.REPORT_GENERATION
             generate_result = await temporalio.workflow.execute_activity(
-                generate_ai_subscription_report,
+                "generate_ai_subscription_report",
                 GenerateAIReportInputs(subscription_id=inputs.subscription_id, delivery_id=delivery_id),
+                result_type=GenerateAIReportResult,
                 start_to_close_timeout=dt.timedelta(minutes=10),
                 retry_policy=temporalio.common.RetryPolicy(
                     initial_interval=dt.timedelta(seconds=30),

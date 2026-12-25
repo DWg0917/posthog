@@ -11,6 +11,7 @@ from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client.connection import Workload
+from posthog.clickhouse.self_managed_signals import sharded_signals_enabled
 from posthog.dataclasses import frozen
 from posthog.errors import CHQueryErrorTooManyBytes
 from posthog.exceptions import ClickHouseQueryTimeOut
@@ -274,11 +275,10 @@ class LogsContextRunner:
     def _read_trace(self, trace_id: str) -> "_Trace | None":
         limit = ast.Constant(value=_TRACE_SPAN_LIMIT + 1)
         stored = ast.Constant(value=base64.b64encode(bytes.fromhex(trace_id)).decode())
-        where = parse_expr(
-            "trace_id = {id} AND (_part, _part_offset) IN "
-            "(SELECT _part, _part_offset FROM posthog.trace_spans WHERE trace_id = {id})",
-            placeholders={"id": stored},
-        )
+        predicate = "trace_id = {id}"
+        if not sharded_signals_enabled():
+            predicate += " AND (_part, _part_offset) IN (SELECT _part, _part_offset FROM posthog.trace_spans WHERE trace_id = {id})"
+        where = parse_expr(predicate, placeholders={"id": stored})
         rows = self._execute(_SPAN_SQL, {"where": where, "limit": limit})
         if not rows:
             return None

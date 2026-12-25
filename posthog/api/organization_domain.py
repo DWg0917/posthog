@@ -17,8 +17,9 @@ from posthog.api.scim_request_log import (
     paginated_scim_request_logs_response,
 )
 from posthog.api.utils import action
-from posthog.cloud_utils import is_cloud
+from posthog.cloud_utils import is_cloud, uses_local_access
 from posthog.constants import AvailableFeature
+from posthog.email import is_email_available
 from posthog.event_usage import groups
 from posthog.helpers.email_utils import email_domain
 from posthog.models import OrganizationDomain, User
@@ -26,6 +27,7 @@ from posthog.models.identity_provider_config import ConfigScope
 from posthog.models.organization import Organization
 from posthog.models.scim_request_log import SCIMRequestLog
 from posthog.permissions import OrganizationAdminWritePermissions, TimeSensitiveActionPermission, request_subject
+from posthog.utils import get_instance_available_sso_providers
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
@@ -118,6 +120,10 @@ class OrganizationDomainSerializer(serializers.ModelSerializer):
                         {public_name: "This attribute cannot be updated until the domain is verified."},
                         code="verification_required",
                     )
+        provider = attrs.get("sso_enforcement")
+        if instance and provider and provider != instance.sso_enforcement and uses_local_access():
+            self._validate_local_provider(instance, provider)
+
         if instance and attrs.get("jit_provisioning_enabled", None):
             if not organization.is_feature_available(AvailableFeature.AUTOMATIC_PROVISIONING):
                 raise serializers.ValidationError(
@@ -126,6 +132,27 @@ class OrganizationDomainSerializer(serializers.ModelSerializer):
                 )
 
         return attrs
+
+    @staticmethod
+    def _validate_local_provider(domain: OrganizationDomain, provider: str) -> None:
+        if provider == "saml":
+            configured = domain.saml_identity_provider_configs.exists()
+        elif provider == "oidc":
+            configured = any(config.has_oidc for config in domain.identity_provider_configs_for_scope(ConfigScope.OIDC))
+        else:
+            configured = get_instance_available_sso_providers().get(provider, False)
+        if not configured:
+            raise serializers.ValidationError(
+                {"sso_enforcement": "Configure a sign-in provider for this domain before requiring it."},
+                code="provider_required",
+            )
+        if provider in {"saml", "oidc"} and not is_email_available(with_absolute_urls=True):
+            raise serializers.ValidationError(
+                {
+                    "sso_enforcement": "Set up email delivery first. People need a verification code on their first sign-in."
+                },
+                code="email_required",
+            )
 
     def update(self, instance: OrganizationDomain, validated_data: dict[str, Any]) -> OrganizationDomain:
         validated_data.pop("domain", None)  # domain is immutable after creation

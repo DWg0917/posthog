@@ -9,7 +9,7 @@ from celery.schedules import crontab
 
 from posthog.caching.warming import schedule_warming_for_teams_task
 from posthog.clickhouse.client.execute_async import QueryStatusManager
-from posthog.cloud_utils import is_hobby
+from posthog.cloud_utils import is_hobby, uses_local_access
 from posthog.integrations.mirror.reconcile import reconcile_enrolled_integration_kinds
 from posthog.models.async_deletion.celery_fallback import celery_sweeps_enabled
 from posthog.tasks.ai_observability_usage_report import send_ai_observability_usage_reports
@@ -198,6 +198,8 @@ from products.workflows.backend.facade.tasks import (
     autoship_workflow_ab_tests_task,
     capture_workflow_first_real_sends,
     check_ses_sender_health,
+    dispatch_local_workflow_schedules,
+    local_workflow_scheduling_enabled,
     notify_unusable_workflow_email_senders,
     poll_ses_account_enforcement,
     poll_ses_reputation_findings,
@@ -310,6 +312,15 @@ def add_periodic_task_with_expiry(
 
 
 def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
+    if local_workflow_scheduling_enabled():
+        add_periodic_task_with_expiry(
+            sender,
+            crontab(minute="*"),
+            dispatch_local_workflow_schedules.s(),
+            name="self-managed workflow schedules",
+            expires_seconds=55,
+        )
+
     if settings.QUOTA_LIMITING_REDIS_URL:
         add_periodic_task_with_expiry(
             sender,
@@ -1160,6 +1171,21 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         name="query performance heartbeat",
     )
 
+    if not is_hobby() or (uses_local_access() and settings.BEHAVIORAL_BACKFILL_FINALIZER_ENABLED):
+        add_periodic_task_with_expiry(
+            sender,
+            crontab(minute="*/2"),
+            finalize_cohort_backfill_runs.s(),
+            name="finalize cohort backfill runs",
+        )
+
+        add_periodic_task_with_expiry(
+            sender,
+            crontab(minute="*/2"),
+            publish_cohort_backfill_run_gauges.s(),
+            name="publish cohort backfill run gauges",
+        )
+
     # Everything below runs on PostHog Cloud and in local development, and not on self-hosted hobby
     # installs. These tasks only report metrics or drive infrastructure that exists only in PostHog
     # Cloud. Schedule a new task above this line only if a hobby install needs it.
@@ -1538,20 +1564,6 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(minute="23", hour="*"),
         pg_plugin_server_query_timing.s(),
         name="PG plugin server query timing",
-    )
-
-    add_periodic_task_with_expiry(
-        sender,
-        crontab(minute="*/2"),
-        finalize_cohort_backfill_runs.s(),
-        name="finalize cohort backfill runs",
-    )
-
-    add_periodic_task_with_expiry(
-        sender,
-        crontab(minute="*/2"),
-        publish_cohort_backfill_run_gauges.s(),
-        name="publish cohort backfill run gauges",
     )
 
     add_periodic_task_with_expiry(

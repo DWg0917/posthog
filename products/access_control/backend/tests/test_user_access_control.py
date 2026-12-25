@@ -80,6 +80,18 @@ class BaseUserAccessControlTest(BaseTest):
 
 @pytest.mark.ee
 class TestUserAccessControl(BaseUserAccessControlTest):
+    @patch("products.access_control.backend.facade.user_access_control.EE_AVAILABLE", False)
+    def test_self_managed_project_admin_requires_a_grant(self):
+        with self.settings(SELF_MANAGED_LOCAL_FEATURES=True, EE_AVAILABLE=False):
+            member = self.user_with_no_role
+            self.assertEqual(UserAccessControl(member, self.team).get_user_access_level(self.team), "member")
+            self._create_access_control(
+                resource_id=str(self.team.id),
+                organization_member=OrganizationMembership.objects.get(organization=self.organization, user=member),
+                access_level="admin",
+            )
+            self.assertEqual(UserAccessControl(member, self.team).get_user_access_level(self.team), "admin")
+
     @parameterized.expand([(False,), (True,)])
     def test_preloaded_users_match_single_user_permissions(self, entitled: bool) -> None:
         if not entitled:
@@ -544,6 +556,16 @@ class TestUserAccessControlFileSystem(BaseUserAccessControlTest):
         b_for_user = filtered_for_user.get(id=self.file_b.id)
         self.assertEqual(a_for_user.effective_access_level, "some")  # type: ignore
         self.assertEqual(b_for_user.effective_access_level, "some")  # type: ignore
+
+    @patch("products.access_control.backend.facade.user_access_control.EE_AVAILABLE", False)
+    def test_local_access_excludes_explicitly_denied_items(self):
+        with self.settings(SELF_MANAGED_LOCAL_FEATURES=True, EE_AVAILABLE=False):
+            AccessControl.objects.create(team=self.team, resource="my_resource", resource_id="def", access_level="none")
+            visible = UserAccessControl(self.user, self.team).filter_and_annotate_file_system_queryset(
+                FileSystem.objects.filter(team=self.team)
+            )
+            self.assertNotIn(self.file_b, visible)
+            self.assertIn(self.file_a, visible)
 
     def test_none_access_on_resource_excludes_items_for_non_creator(self):
         """

@@ -5,6 +5,7 @@ from hashlib import sha256
 from typing import Any, cast
 from uuid import UUID, uuid4
 
+from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
 from django.http.response import HttpResponse
@@ -37,6 +38,7 @@ from social_django.utils import load_backend, load_strategy
 
 from posthog.api.saml_signature_screen import install_signature_context_allowlist, screen_saml_response
 from posthog.api.scim.utils import mask_email
+from posthog.cloud_utils import uses_local_access
 from posthog.constants import AvailableFeature
 from posthog.helpers.email_utils import EmailLookupHandler
 from posthog.helpers.sso import UNVERIFIED_SOCIAL_EMAIL_ERROR, saml_identity_issuer, validate_idp_partial
@@ -74,18 +76,17 @@ def _saml_log_context(email: str, organization_id: UUID | None = None) -> dict[s
 
 @api_view(["GET"])
 def saml_metadata_view(request, *args, **kwargs):
-    if (
-        not request.user.organization_memberships.get(organization=request.user.organization).effective_level
-        >= OrganizationMembership.Level.ADMIN
-    ):
+    membership = request.user.organization_memberships.filter(organization=request.user.organization).first()
+    if not membership or membership.effective_level < OrganizationMembership.Level.ADMIN:
         raise PermissionDenied("You need to be an administrator or owner to access this resource.")
 
     complete_url = reverse("social:complete", args=("saml",))
     saml_backend = load_backend(load_strategy(request), "saml", redirect_uri=complete_url)
     metadata, errors = saml_backend.generate_metadata_xml()
 
-    if not errors:
-        return HttpResponse(content=metadata, content_type="text/xml")
+    if errors:
+        return HttpResponse(status=500)
+    return HttpResponse(content=metadata, content_type="text/xml")
 
 
 # OASIS SAML bindings cap RelayState at 80 bytes; the cache TTL only needs to outlast the IdP round trip.
@@ -134,6 +135,19 @@ class MultitenantSAMLAuth(SAMLAuth):
     authentication_issuer: str | None = None
     browser_verified = False
 
+    def generate_saml_config(self, idp: SAMLIdentityProvider | None = None) -> dict[str, Any]:
+        config = super().generate_saml_config(idp)
+        if uses_local_access():
+            config["debug"] = False
+            config["sp"]["assertionConsumerService"]["url"] = settings.SITE_URL + reverse(
+                "social:complete", args=("saml",)
+            )
+            if not config.get("organization"):
+                config.pop("organization", None)
+            if not any(config.get("contactPerson", {}).values()):
+                config.pop("contactPerson", None)
+        return config
+
     def continue_pipeline(self, partial: PartialMixin) -> UserProtocol | HttpResponseProtocol | None:
         validate_idp_partial(self, partial)
         return super().continue_pipeline(partial)
@@ -162,8 +176,11 @@ class MultitenantSAMLAuth(SAMLAuth):
             saml_logger.info("saml_auth_complete")
             return result
         except Exception as e:
-            posthoganalytics.tag("request_data", json.dumps(self.strategy.request_data()))
-            saml_logger.warning("saml_auth_complete_failed", error=str(e))
+            if uses_local_access():
+                saml_logger.warning("saml_auth_complete_failed", error_type=type(e).__name__)
+            else:
+                posthoganalytics.tag("request_data", json.dumps(self.strategy.request_data()))
+                saml_logger.warning("saml_auth_complete_failed", error=str(e))
             raise
 
     def _recover_idp_initiated_relay_state(self) -> None:

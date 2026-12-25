@@ -8,6 +8,8 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from django.conf import settings
+
 import structlog
 import posthoganalytics
 from temporalio import activity
@@ -15,11 +17,18 @@ from temporalio import activity
 from posthog.dataclasses import frozen
 from posthog.event_usage import groups
 from posthog.exceptions import QuotaLimitExceeded
+from posthog.settings import EE_AVAILABLE
 from posthog.temporal.common.metrics import get_metric_meter
 
 from products.signals.backend.trial.funding import TrialFunding
 
-from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, is_team_limited, self_driving_quota_resource
+if EE_AVAILABLE:
+    from ee.billing.quota_limiting import (
+        QuotaLimitingCaches,
+        QuotaResource,
+        is_team_limited,
+        self_driving_quota_resource,
+    )
 
 if TYPE_CHECKING:
     from posthog.models import Team
@@ -54,6 +63,8 @@ def is_team_signals_quota_limited(team_api_token: str, resource: QuotaResource) 
     Records `signals_quota_check_failed_open_total` so the bypass is alertable.
     Synchronous (Redis read); wrap in `sync_to_async` when calling from async code.
     """
+    if not EE_AVAILABLE:
+        return not settings.SELF_MANAGED_LOCAL_FEATURES
     try:
         return is_team_limited(team_api_token, resource, QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY)
     except Exception:
@@ -131,7 +142,7 @@ def prepare_self_driving_admission(
 ) -> SelfDrivingAdmission:
     """Snapshot implementation eligibility before new work acquires admission locks."""
     admission = _self_driving_admission(team, parent=parent, billing_status=billing_status)
-    if parent is None and admission.parent is not None:
+    if parent is None and admission.parent is not None and admission.parent.funding != "operator":
         from products.signals.backend.free_trial import (  # noqa: PLC0415 -- legacy gate imports trial policy
             self_driving_free_trial_enabled,
         )
@@ -152,6 +163,16 @@ def _self_driving_admission(
     work uses the org quota that Billing syncs into Redis. Binding rechecks trial capacity
     under the grant lock, so concurrent direct report starts see each other's admissions.
     """
+    if not EE_AVAILABLE and settings.SELF_MANAGED_LOCAL_FEATURES and team.organization.is_active:
+        return SelfDrivingAdmission(
+            team=team,
+            gate=SelfDrivingQuotaGate(limited=False, enforced=False),
+            parent=parent or TrialFunding(funding="operator"),
+        )
+    if not EE_AVAILABLE:
+        return SelfDrivingAdmission(
+            team=team, gate=SelfDrivingQuotaGate(limited=True, enforced=True), reason="unavailable"
+        )
     from products.signals.backend.trial.billing import (  # noqa: PLC0415 -- trial policy imports Signals models
         paid_trial_continuation_authorized,
     )
@@ -197,7 +218,7 @@ def self_driving_quota_gate(
 
 def self_driving_limit_name(team: "Team") -> str:
     """Use the same cutover for customer-facing limit units and enforcement."""
-    if self_driving_quota_resource(team.organization) == QuotaResource.SIGNALS_SPEND_CREDITS:
+    if EE_AVAILABLE and self_driving_quota_resource(team.organization) == QuotaResource.SIGNALS_SPEND_CREDITS:
         return "spending limit"
     return "pull request limit"
 
@@ -235,6 +256,8 @@ def notify_scout_quota_paused(team: "Team") -> None:
     or a raised limit that the org then exceeds again) notifies again. Best-effort: a failed send
     must never fail the gate that called it. Requires `team.organization` to be loaded.
     """
+    if not EE_AVAILABLE:
+        return
     try:
         resource = self_driving_quota_resource(team.organization)
         usage = (team.organization.usage or {}).get(resource.value) or {}

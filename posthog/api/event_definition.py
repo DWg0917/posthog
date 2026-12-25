@@ -52,6 +52,7 @@ from posthog.api.tagged_item import (
 )
 from posthog.api.utils import action
 from posthog.clickhouse.client import sync_execute
+from posthog.cloud_utils import uses_local_access
 from posthog.constants import EventDefinitionType
 from posthog.event_usage import report_user_action
 from posthog.filters import TermSearchFilterBackend, term_search_filter_sql
@@ -81,6 +82,7 @@ from posthog.taxonomy.definition_search import (
     bounded_count_sql,
     project_definition_scale,
 )
+from posthog.taxonomy.local_definition_metadata import EDITED_FIELDS, DefinitionListSerializer, LocalDefinitionMixin
 from posthog.taxonomy.query_usage import (
     INCLUDE_PARAMETER,
     QUERY_USAGE_CONTEXT_KEY,
@@ -137,6 +139,10 @@ class EventDefinitionsTimedOut(DefinitionListTimedOut):
 
 
 _LIST_REPLICA_OPT_IN = "EnterpriseEventDefinition"
+
+
+def _includes_metadata() -> bool:
+    return EE_AVAILABLE or uses_local_access()
 
 
 def read_db_alias() -> str:
@@ -307,7 +313,7 @@ class EventDefinitionSerializer(QueryUsageFieldMixin, TaggedItemSerializerMixin,
         unsupported_metadata = {
             field: "This field is not supported by this deployment."
             for field in ("description", "verified", "hidden")
-            if field in self.initial_data
+            if field in self.initial_data and field not in self.fields
         }
         if unsupported_metadata:
             raise serializers.ValidationError(unsupported_metadata)
@@ -363,6 +369,61 @@ class EventDefinitionSerializer(QueryUsageFieldMixin, TaggedItemSerializerMixin,
 
     def get_is_action(self, obj) -> bool:
         return hasattr(obj, "action_id") and obj.action_id is not None
+
+
+class LocalEventDefinitionSerializer(LocalDefinitionMixin, EventDefinitionSerializer):
+    kind = "event"
+    definition_fields = ("primary_property", "enforcement_mode")
+    owner = serializers.IntegerField(
+        source="owner_id", required=False, allow_null=True, min_value=1, max_value=2**63 - 1
+    )
+    default_columns = serializers.ListField(
+        child=serializers.CharField(max_length=400), max_length=100, required=False, allow_null=True
+    )
+    scheduled_deletion_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    ingestion_stopped_at = serializers.DateTimeField(read_only=True, allow_null=True)
+
+    class Meta(EventDefinitionSerializer.Meta):
+        fields = (
+            *EventDefinitionSerializer.Meta.fields,
+            *EDITED_FIELDS,
+            "owner",
+            "default_columns",
+            "scheduled_deletion_at",
+            "ingestion_stopped_at",
+        )
+        read_only_fields = ("created_at", "last_seen_at")
+        list_serializer_class = DefinitionListSerializer
+
+    def validate_owner(self, value):
+        if (
+            value is not None
+            and not self.context["get_team"]().all_users_with_access().filter(pk=value, is_active=True).exists()
+        ):
+            raise serializers.ValidationError("Choose a member of this project.")
+        return value
+
+    def validate_name(self, value):
+        if self.instance is not None and self.instance.name != value:
+            raise serializers.ValidationError("An event name cannot be changed.")
+        return super().validate_name(value)
+
+    def to_representation(self, instance):
+        result = super().to_representation(instance)
+        result["owner"] = UserBasicSerializer(instance.owner, context=self.context).data if instance.owner else None
+        if "media_preview_urls_map" in self.context:
+            result["media_preview_urls"] = self.context["media_preview_urls_map"].get(str(instance.pk), [])
+        return result
+
+    @transaction.atomic
+    def create(self, validated_data):
+        metadata = {
+            key: validated_data.pop(key)
+            for key in ("owner_id", "default_columns", "description", "hidden", "verified")
+            if key in validated_data
+        }
+        instance = super().create(validated_data)
+        return self._write(instance, metadata) if metadata else with_metadata("event", instance, None)
 
 
 class EventDefinitionBulkUpdateVerifiedRequestSerializer(serializers.Serializer):
@@ -566,7 +627,7 @@ class EventDefinitionViewSet(
         if (only_stale or usage_ordering is not None) and not self._definition_usage_section_enabled():
             # Without the flag the list answers as it did before these parameters existed, which ignored them.
             only_stale, usage_ordering = False, None
-        verified_param = self.request.GET.get("verified") if EE_AVAILABLE else None
+        verified_param = self.request.GET.get("verified") if _includes_metadata() else None
         names = [name for value in self.request.query_params.getlist("names") for name in value.split(",") if name]
         tags_list = self._tags_filter_from_request()
 
@@ -605,7 +666,7 @@ class EventDefinitionViewSet(
         filter_query = ""
 
         exclude_hidden = self.request.GET.get("exclude_hidden", "false").lower() == "true"
-        if exclude_hidden and EE_AVAILABLE:
+        if exclude_hidden and _includes_metadata():
             filter_query += f" AND ({_METADATA_TABLE}.hidden IS NULL OR {_METADATA_TABLE}.hidden = false)"
 
         if exclude_stale:
@@ -694,7 +755,7 @@ class EventDefinitionViewSet(
         # different row set than the one it bounds.
         with connections[read_db_alias()].cursor() as cursor:
             count_sql = create_event_definitions_count_sql(
-                event_type, is_enterprise=EE_AVAILABLE, conditions=conditions, bounded=bounded
+                event_type, is_enterprise=_includes_metadata(), conditions=conditions, bounded=bounded
             )
             cursor.execute(count_sql, params)
             definition_count = cursor.fetchone()[0]
@@ -709,7 +770,7 @@ class EventDefinitionViewSet(
                 )
                 conditions = f" AND {fuzzy_predicate}" + filter_query
                 count_sql = create_event_definitions_count_sql(
-                    event_type, is_enterprise=EE_AVAILABLE, conditions=conditions
+                    event_type, is_enterprise=_includes_metadata(), conditions=conditions
                 )
                 cursor.execute(count_sql, params)
                 definition_count = cursor.fetchone()[0]
@@ -731,7 +792,7 @@ class EventDefinitionViewSet(
 
         sql = create_event_definitions_sql(
             event_type,
-            is_enterprise=EE_AVAILABLE,
+            is_enterprise=_includes_metadata(),
             conditions=conditions,
             order_expressions=order_expressions,
         )
@@ -765,7 +826,7 @@ class EventDefinitionViewSet(
             with connections[read_db_alias()].cursor() as cursor:
                 cursor.execute(
                     "SELECT posthog_eventdefinition.id, posthog_eventdefinition.name "
-                    + _event_definitions_source_sql(event_type, EE_AVAILABLE, used_conditions),
+                    + _event_definitions_source_sql(event_type, _includes_metadata(), used_conditions),
                     params,
                 )
                 used = [
@@ -788,7 +849,7 @@ class EventDefinitionViewSet(
                 queryset.raw(
                     create_event_definitions_sql(
                         event_type,
-                        is_enterprise=EE_AVAILABLE,
+                        is_enterprise=_includes_metadata(),
                         conditions=unused_conditions,
                         order_expressions=[("name", "ASC")],
                     ),
@@ -805,7 +866,7 @@ class EventDefinitionViewSet(
                 with connections[read_db_alias()].cursor() as cursor:
                     cursor.execute(
                         "SELECT count(*) FROM (SELECT 1 "
-                        + _event_definitions_source_sql(event_type, EE_AVAILABLE, unused_conditions)
+                        + _event_definitions_source_sql(event_type, _includes_metadata(), unused_conditions)
                         + " LIMIT %(offset)s) AS unused_before_page",
                         params,
                     )
@@ -818,7 +879,7 @@ class EventDefinitionViewSet(
             fetched = queryset.raw(
                 create_event_definitions_sql(
                     event_type,
-                    is_enterprise=EE_AVAILABLE,
+                    is_enterprise=_includes_metadata(),
                     conditions=conditions + " AND posthog_eventdefinition.id = ANY(%(query_usage_ids)s::uuid[])",
                     order_expressions=[("name", "ASC")],
                 ),
@@ -1082,17 +1143,22 @@ class EventDefinitionViewSet(
             uuid.UUID(str(self.kwargs["id"]))
         except ValueError:
             raise Http404("Event definition not found.")
-        return self._get_event_definition(id=self.kwargs["id"], team__project_id=self.project_id)
+        try:
+            return self._get_event_definition(id=self.kwargs["id"], team__project_id=self.project_id)
+        except EventDefinition.DoesNotExist as exc:
+            raise Http404("Event definition not found.") from exc
 
     def _get_event_definition(self, **filters) -> EventDefinition:
         definition = EventDefinition.objects.alias(effective_project_id=effective_project_id_expr()).get(**filters)
-        if not EE_AVAILABLE or self.action == "destroy":
+        if not _includes_metadata() or self.action == "destroy":
             return definition
 
         metadata = get_definition_metadata("event", [definition.id]).get(str(definition.id))
-        return with_metadata("event", definition, metadata)
+        return with_metadata("event", definition, metadata, team=self.team if uses_local_access() else None)
 
     def _bulk_hide_enabled(self, user: User) -> bool:
+        if uses_local_access():
+            return True
         team = self.team
         organization_id = str(team.organization_id)
         return bool(
@@ -1107,6 +1173,8 @@ class EventDefinitionViewSet(
         )
 
     def _definition_usage_section_enabled(self) -> bool:
+        if uses_local_access():
+            return True
         user = self.request.user
         if not isinstance(user, User):
             return False
@@ -1137,6 +1205,8 @@ class EventDefinitionViewSet(
             check_scout_event_definition_write(is_scout_sandbox_request(request), action=self.action, data=request.data)
 
     def get_serializer_class(self) -> type[serializers.Serializer]:
+        if uses_local_access():
+            return LocalEventDefinitionSerializer
         serializer_class: type[serializers.Serializer] = self.serializer_class
         if EE_AVAILABLE:
             from ee.api.ee_event_definition import EnterpriseEventDefinitionSerializer
@@ -1236,10 +1306,7 @@ class EventDefinitionViewSet(
 
         Events already in the target state are skipped (not re-written, not logged).
         """
-        # Gate on the enterprise build, mirroring the single-object verify path, which selects the
-        # enterprise serializer under the same flag. `verified` isn't a separately-licensed feature,
-        # so there's no stricter per-license check to make here without diverging from that path.
-        if not EE_AVAILABLE:
+        if not _includes_metadata():
             raise serializers.ValidationError("Verifying event definitions requires an enterprise license.")
 
         serializer = EventDefinitionBulkUpdateVerifiedRequestSerializer(data=request.data)
@@ -1320,7 +1387,7 @@ class EventDefinitionViewSet(
         Mirrors the single-object semantics: hiding unverifies the event (an event cannot be both
         hidden and verified); unhiding cancels a scheduled delete.
         """
-        if not EE_AVAILABLE:
+        if not _includes_metadata():
             raise serializers.ValidationError("Hiding event definitions requires an enterprise license.")
         if not self._bulk_hide_enabled(cast(User, request.user)):
             raise exceptions.PermissionDenied(
@@ -1420,11 +1487,9 @@ class EventDefinitionViewSet(
         filter conditions live: if a filter is in dry run or turned off, or can't take one more
         condition, the request fails and nothing changes. Dropped events can't be recovered.
         """
-        # `hidden` and `verified` live on the enterprise extension, as in bulk_update_verified.
-        if not EE_AVAILABLE:
+        if not _includes_metadata():
             raise serializers.ValidationError("Stopping ingestion of an event requires an enterprise license.")
 
-        # EE_AVAILABLE is checked above, so get_object returns the definition with its metadata.
         instance = self.get_object()
         if instance.name.startswith("$"):
             raise serializers.ValidationError("PostHog events can't be dropped from here.")
@@ -1461,7 +1526,7 @@ class EventDefinitionViewSet(
             raise exceptions.NotFound("Event definition not found.")
         instance.ingestion_stopped_at = stopped_at
         instance.scheduled_deletion_at = stopped_at + SCHEDULED_DELETION_DELAY
-        instance = with_metadata("event", instance, written[0].after)
+        instance = with_metadata("event", instance, written[0].after, team=self.team if uses_local_access() else None)
 
         log_activity(
             organization_id=None,
@@ -1577,8 +1642,7 @@ class EventDefinitionViewSet(
     def destroy(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         instance: EventDefinition = self.get_object()
         instance_id: str = str(instance.id)
-        # Without ee there are no ee rows and no metadata copies to wait for
-        with lock_definition_for_delete("event", instance.id) if EE_AVAILABLE else nullcontext():
+        with lock_definition_for_delete("event", instance.id) if _includes_metadata() else nullcontext():
             self.perform_destroy(instance)
         report_user_action(
             request.user,

@@ -616,6 +616,7 @@ REDIS_READER_URL = os.getenv("REDIS_READER_URL", None)
 # We should move away to a different communication channel and remove this.
 PLUGINS_RELOAD_REDIS_URL = os.getenv("PLUGINS_RELOAD_REDIS_URL", REDIS_URL)
 
+SELF_MANAGED_WORKFLOW_SCHEDULER = get_from_env("SELF_MANAGED_WORKFLOW_SCHEDULER", False, type_cast=str_to_bool)
 CDP_API_URL = get_from_env("CDP_API_URL", "")
 
 if not CDP_API_URL:

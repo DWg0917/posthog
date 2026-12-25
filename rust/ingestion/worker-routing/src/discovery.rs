@@ -1,13 +1,14 @@
 //! Worker pool discovery.
 //!
 //! The [`WorkerRegistry`] owns worker membership and health; this module is the
-//! source that drives it. Two providers implement [`WorkerDiscovery`]:
+//! source that drives it. This crate implements [`WorkerDiscovery`]:
 //!
 //! - [`StaticDiscovery`] — a fixed list from configuration (for example a
 //!   co-located sidecar). Applies the set once; no background task.
 //! - [`EndpointSliceDiscovery`] — subscribes to the shared EndpointSlice
 //!   membership watch ([`k8s_awareness::watch_service_members`]) and keeps the
 //!   registry in sync as worker pods join/leave (the separately-deployed pool).
+//! The ingestion consumer supplies its own Docker DNS provider.
 //!
 //! Routing stays client-side in the caller; discovery only supplies the
 //! member list. A departed worker is marked *draining* (it keeps finishing
@@ -36,6 +37,7 @@ pub enum DiscoveryMode {
     Static,
     /// Watch a Kubernetes Service's EndpointSlices (separate worker deployment).
     EndpointSlice,
+    DockerDns,
 }
 
 impl FromStr for DiscoveryMode {
@@ -44,11 +46,12 @@ impl FromStr for DiscoveryMode {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_lowercase().as_str() {
             "static" => Ok(DiscoveryMode::Static),
+            "docker-dns" => Ok(DiscoveryMode::DockerDns),
             "endpointslice" | "endpoint-slice" | "endpoint_slice" => {
                 Ok(DiscoveryMode::EndpointSlice)
             }
             other => Err(format!(
-                "unknown worker discovery mode '{other}' (expected 'static' or 'endpointslice')"
+                "unknown worker discovery mode '{other}' (expected 'static', 'docker-dns' or 'endpointslice')"
             )),
         }
     }
@@ -201,6 +204,7 @@ mod tests {
     #[test]
     fn test_discovery_mode_parses_known_values() {
         assert_eq!("static".parse(), Ok(DiscoveryMode::Static));
+        assert_eq!("docker-dns".parse(), Ok(DiscoveryMode::DockerDns));
         assert_eq!("endpointslice".parse(), Ok(DiscoveryMode::EndpointSlice));
         assert_eq!("endpoint-slice".parse(), Ok(DiscoveryMode::EndpointSlice));
         assert_eq!("  EndpointSlice ".parse(), Ok(DiscoveryMode::EndpointSlice));

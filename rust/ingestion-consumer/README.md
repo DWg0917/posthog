@@ -5,6 +5,21 @@ It reads batches from Kafka, groups messages by Kafka message key, packs each ke
 Worker health combines active `/_ready` probes with passive send outcomes; workers that leave the pool drain gracefully: in-flight work finishes, and new work for their keys waits and goes to survivors in order.
 A probe counts as ready only on a 2xx from the worker itself. The probe does not follow redirects, so a proxy or mesh that answers `/_ready` with a redirect makes every worker unhealthy, and the probe-failure counters are the only signal.
 
+## Discover workers on a Compose network
+
+Static discovery remains the default. With several workers behind one service name, a persistent gRPC stream can keep using one replica. To open streams to individual replicas, omit `WORKER_ADDRESSES` and set these variables on each consumer sharing that pool.
+
+```dotenv
+WORKER_DISCOVERY_MODE=docker-dns
+WORKER_SERVICE_NAME=ingestion-analytics-processor
+WORKER_PORT=6738
+INGESTION_WORKER_GRPC_PORT=6739
+```
+
+Use the service name on a private, single-network Compose project. Every three seconds the consumer resolves private IPv4 addresses, ignores duplicate records and checks new addresses with HTTP `GET /_ready` and a gRPC transport connection. It waits for the first healthy worker before consuming. An empty or failed lookup retains the previous pool subject to normal health checks. After 30 seconds without a usable answer the consumer drains that pool. A nonempty answer starts draining members that have disappeared.
+
+Check `ingestion_consumer_discovery_workers` and `ingestion_consumer_worker_health_state` for the expected addresses. Confirm traffic with the per-worker `ingestion_consumer_transport_duration_seconds_count` and each worker's `ingestion_api_messages_processed_total`. See the [compact deployment instructions](../../tools/self_managed_deploy/README.md#scale-analytics-processors) for rollout and planned reductions.
+
 ## Ordering sentinels
 
 `order_sentinel.rs` and the offset ledger turn the consumer's core guarantees into always-on, alertable metrics (see the module docs for semantics).

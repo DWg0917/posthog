@@ -1,0 +1,75 @@
+groups:
+    - name: posthog-self-managed
+      interval: 1m
+      rules:
+          - alert: PostHogProbeMissing
+            expr: |
+                (up{job="posthog-node"} == 0)
+                or (up{job="posthog-node"} unless on (job, instance) posthog_cluster_sample_timestamp_seconds)
+                or (up{job="posthog-node"} unless on (job, instance) posthog_cluster_ok)
+                or (abs(time() - posthog_cluster_sample_timestamp_seconds{job="posthog-node"}) > 300)
+                or absent(up{job="posthog-node"})
+            for: 2m
+            labels:
+                severity: critical
+            annotations:
+                summary: Check the PostHog health collector and scrape targets.
+          - alert: PostHogCheckFailed
+            expr: posthog_cluster_ok{job="posthog-node"} == 0
+            for: 2m
+            labels:
+                severity: critical
+            annotations:
+                summary: Inspect the failing PostHog service checks and probe errors.
+          - alert: PostHogConsumerBacklog
+            expr: |
+                label_replace(
+                    {job="posthog-node", __name__=~"posthog_cluster_consumers_.+_lag"},
+                    "consumer", "$1", "__name__", "posthog_cluster_consumers_(.+)_lag"
+                ) > 50000
+            for: 10m
+            labels:
+                severity: warning
+            annotations:
+                summary: Check sustained Kafka lag for {{ $labels.consumer }}.
+          - alert: PostHogDiskPressure
+            expr: posthog_cluster_clickhouse_max_used_percent{job="posthog-node"} >= 80
+            for: 5m
+            labels:
+                severity: warning
+            annotations:
+                summary: Check ClickHouse free space, merges and retention.
+          - alert: PostHogDataDiskPressure
+            expr: posthog_cluster_data_disk_used_percent{job="posthog-node"} >= 80
+            for: 5m
+            labels:
+                severity: warning
+            annotations:
+                summary: Check the data volume on {{ $labels.instance }} and its growth rate.
+          - alert: PostHogVolumeCapacity
+            expr: |
+                posthog_cluster_seaweedfs_growth_nodes{job="posthog-node"}
+                < (posthog_cluster_seaweedfs_expected_growth_nodes{job="posthog-node"}
+                  or (posthog_cluster_seaweedfs_growth_nodes{job="posthog-node"} * 0 + 3))
+            for: 5m
+            labels:
+                severity: warning
+            annotations:
+                summary: Inspect SeaweedFS free volume slots on each node.
+          - alert: PostHogNeighborPressure
+            expr: |
+                (posthog_cluster_arp_entries{job="posthog-node"} / posthog_cluster_arp_limit{job="posthog-node"} >= 0.9)
+                or (increase(posthog_cluster_arp_overflows_total{job="posthog-node"}[5m]) > 0)
+            labels:
+                severity: warning
+            annotations:
+                summary: Check the IPv4 neighbor table for failed insertions.
+          - alert: PostHogReplicaFallback
+            expr: |
+                (posthog_cluster_clickhouse_read_fallback_shards{job="posthog-node"} > 0)
+                or (posthog_cluster_clickhouse_write_fallback_shards{job="posthog-node"} > 0)
+            for: 10m
+            labels:
+                severity: warning
+            annotations:
+                summary: Check ClickHouse routing and preferred replica recovery.

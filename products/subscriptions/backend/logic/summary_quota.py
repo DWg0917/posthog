@@ -6,6 +6,7 @@ from django.core.cache import cache
 
 import posthoganalytics
 
+from posthog.cloud_utils import uses_local_access
 from posthog.models.organization import Organization
 from posthog.resource_limits import LimitKey, get_organization_limit
 
@@ -17,7 +18,8 @@ SUMMARY_CAP_HIT_DEDUPE_TTL_SECONDS = 600
 
 
 def _summary_quota_cache_key(organization_id: uuid.UUID) -> str:
-    return f"subscription:summary_quota:org:{organization_id}"
+    suffix = ":local" if uses_local_access() else ""
+    return f"subscription:summary_quota:org:{organization_id}{suffix}"
 
 
 def _summary_cap_hit_dedupe_key(organization_id: uuid.UUID) -> str:

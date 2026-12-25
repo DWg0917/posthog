@@ -1,5 +1,5 @@
 import json
-from collections.abc import Iterator
+from collections.abc import Generator
 from enum import StrEnum
 from typing import Literal, cast
 from uuid import uuid4
@@ -23,18 +23,20 @@ from rest_framework.request import Request
 from rest_framework.viewsets import GenericViewSet
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
-from posthog.api.streaming import sse_streaming_response
+from posthog.api.streaming import ClosableAsyncStream, sse_streaming_response
 from posthog.auth import SessionAuthentication
 from posthog.exceptions import QuotaLimitExceeded
 from posthog.llm.gateway_client import ai_gateway_headers, resolve_ai_gateway_config
+from posthog.llm.private_chat import chat_request, terminal_events
 from posthog.models.user import User
 from posthog.ph_client import feature_enabled_or_false
+from posthog.platform_admin.runtime import AIUnavailable, reserve_ai_call
 from posthog.rate_limit import AIBurstRateThrottle, AISustainedRateThrottle
 from posthog.renderers import SafeJSONRenderer, ServerSentEventRenderer
 
-from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, is_team_limited
-from ee.hogai.utils.asgi import SyncIterableToAsync
-from ee.hogai.utils.feature_flags import is_privacy_mode_enabled
+if settings.EE_AVAILABLE:
+    from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, is_team_limited
+    from ee.hogai.utils.feature_flags import is_privacy_mode_enabled
 
 logger = structlog.get_logger(__name__)
 
@@ -55,6 +57,8 @@ class TerminalAITool(BaseModel):
 
 
 class TerminalAIModel(StrEnum):
+    if settings.SELF_MANAGED_AI_MODEL and not settings.EE_AVAILABLE:
+        LOCAL = settings.SELF_MANAGED_AI_MODEL
     OPUS_5 = "claude-opus-5"
     SONNET_5 = "claude-sonnet-5"
     SONNET_4_6 = "claude-sonnet-4-6"
@@ -82,12 +86,22 @@ class TerminalAIUnavailable(APIException):
     )
 
 
-def _stream_generation(url: str, headers: dict[str, str], body: str) -> Iterator[bytes]:
+def _stream_generation(
+    url: str,
+    headers: dict[str, str],
+    body: str,
+    *,
+    local_model: str | None = None,
+    allowed_tools: frozenset[str] = frozenset(),
+) -> Generator[bytes]:
     try:
         with httpx.Client(trust_env=False, timeout=httpx.Timeout(120, connect=10)) as client:
             with client.stream("POST", url, headers=headers, content=body) as response:
                 if response.is_success:
-                    yield from response.iter_bytes()
+                    if local_model:
+                        yield from terminal_events(response.iter_lines(), local_model, allowed_tools=allowed_tools)
+                    else:
+                        yield from response.iter_bytes()
                     return
                 message = {
                     400: "The model rejected the conversation. Start a new pi session or shorten the prompt.",
@@ -106,7 +120,11 @@ def _stream_generation(url: str, headers: dict[str, str], body: str) -> Iterator
 class TerminalAIViewSet(TeamAndOrgViewSetMixin, GenericViewSet):
     scope_object = "conversation"
     authentication_classes = [SessionAuthentication]
-    throttle_classes = [AIBurstRateThrottle, AISustainedRateThrottle]
+    throttle_classes = (
+        [AIBurstRateThrottle]
+        if settings.SELF_MANAGED_LOCAL_FEATURES and not settings.EE_AVAILABLE
+        else [AIBurstRateThrottle, AISustainedRateThrottle]
+    )
     renderer_classes = [SafeJSONRenderer, ServerSentEventRenderer]
 
     @extend_schema(
@@ -126,13 +144,16 @@ class TerminalAIViewSet(TeamAndOrgViewSetMixin, GenericViewSet):
                 "Enable AI data processing in organization settings to use PostHog AI in the terminal."
             )
         user = cast(User, request.user)
-        if not feature_enabled_or_false(
+        local = settings.SELF_MANAGED_LOCAL_FEATURES and not settings.EE_AVAILABLE
+        if not local and not feature_enabled_or_false(
             "posthog-terminal",
             str(user.distinct_id),
             groups={"organization": str(self.team.organization_id)},
         ):
             raise PermissionDenied("The terminal is not enabled for this account.")
-        if is_team_limited(self.team.api_token, QuotaResource.AI_CREDITS, QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY):
+        if settings.EE_AVAILABLE and is_team_limited(
+            self.team.api_token, QuotaResource.AI_CREDITS, QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY
+        ):
             raise QuotaLimitExceeded("Your organization reached its AI credit limit. Check your billing settings.")
         gateway = resolve_ai_gateway_config()
         if gateway is None:
@@ -146,28 +167,46 @@ class TerminalAIViewSet(TeamAndOrgViewSetMixin, GenericViewSet):
         try:
             if len(json.dumps(request.data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 1024 * 1024:
                 raise RequestValidationError("The conversation exceeds 1 MiB. Start a new pi session.")
-            body = TerminalAIRequest.model_validate(request.data).model_dump_json(exclude_none=True)
-        except (ValidationError, UnicodeEncodeError, PydanticSerializationError):
+            validated = TerminalAIRequest.model_validate(request.data)
+            body = validated.model_dump_json(exclude_none=True)
+            if local:
+                local_request = chat_request(validated.model_dump(mode="json", exclude_none=True))
+        except (KeyError, TypeError, ValueError, ValidationError, UnicodeEncodeError, PydanticSerializationError):
             raise RequestValidationError("Invalid model request. Use pi's PostHog provider.")
-        # Keep the gateway credential server-side; derive attribution and policy headers from the authenticated session.
-        headers = (
-            ai_gateway_headers(
-                ai_product="posthog_ai",
-                distinct_id=user.distinct_id,
-                trace_id=str(uuid4()),
-                properties={"team_id": str(self.team_id), "ai_stage": "terminal"},
+        if local:
+            try:
+                local_request["model"] = reserve_ai_call(self.team_id)
+            except AIUnavailable as error:
+                raise PermissionDenied(str(error)) from error
+            body = json.dumps(local_request)
+            headers = {"Authorization": f"Bearer {gateway.api_key}", "Content-Type": "application/json"}
+            stream = _stream_generation(
+                f"{gateway.url.rstrip('/')}/chat/completions",
+                headers,
+                body,
+                local_model=settings.SELF_MANAGED_AI_MODEL or validated.model.value,
+                allowed_tools=frozenset(tool.name for tool in validated.tools),
             )
-            or {}
-        )
-        headers.update(
-            {"x-api-key": gateway.api_key, "anthropic-version": "2023-06-01", "Content-Type": "application/json"}
-        )
-        if is_impersonated_session(request):
-            headers["X-PostHog-Billable"] = "false"
-        if is_privacy_mode_enabled(self.team):
-            headers["X-PostHog-Privacy-Mode"] = "true"
-        stream = _stream_generation(f"{gateway.url.rstrip('/')}/messages", headers, body)
+        else:
+            # Keep the gateway credential server-side; derive attribution and policy headers from the authenticated session.
+            headers = (
+                ai_gateway_headers(
+                    ai_product="posthog_ai",
+                    distinct_id=user.distinct_id,
+                    trace_id=str(uuid4()),
+                    properties={"team_id": str(self.team_id), "ai_stage": "terminal"},
+                )
+                or {}
+            )
+            headers.update(
+                {"x-api-key": gateway.api_key, "anthropic-version": "2023-06-01", "Content-Type": "application/json"}
+            )
+            if is_impersonated_session(request):
+                headers["X-PostHog-Billable"] = "false"
+            if is_privacy_mode_enabled(self.team):
+                headers["X-PostHog-Privacy-Mode"] = "true"
+            stream = _stream_generation(f"{gateway.url.rstrip('/')}/messages", headers, body)
         return sse_streaming_response(
-            SyncIterableToAsync(stream) if settings.SERVER_GATEWAY_INTERFACE == "ASGI" else stream,
+            ClosableAsyncStream(stream, close=stream.close) if settings.SERVER_GATEWAY_INTERFACE == "ASGI" else stream,
             endpoint="terminal_ai",
         )
